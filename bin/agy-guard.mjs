@@ -162,6 +162,18 @@ function cmdConfig(flags) {
   console.log(JSON.stringify(loadConfig(cfgPath), null, 2));
 }
 
+function syncStageIntoExisting(stageDir, dst) {
+  // Remove files/dirs inside dst that are not present in the curated stageDir,
+  // then copy staged files in place (works on Windows even when Antigravity holds a dir watcher).
+  const expected = new Set(fs.readdirSync(stageDir));
+  for (const entry of fs.readdirSync(dst, { withFileTypes: true })) {
+    if (!expected.has(entry.name)) {
+      fs.rmSync(path.join(dst, entry.name), { recursive: true, force: true });
+    }
+  }
+  copyDirCuratedNoSymlinks(stageDir, dst);
+}
+
 export function installPlugin({ srcRoot = PLUGIN_ROOT, homeDir = os.homedir() } = {}) {
   const pluginsParent = path.join(homeDir, '.gemini', 'config', 'plugins');
   const dst = getInstalledPluginDir(homeDir);
@@ -187,19 +199,31 @@ export function installPlugin({ srcRoot = PLUGIN_ROOT, homeDir = os.homedir() } 
     }
 
     const hadExisting = fs.existsSync(dst);
-    if (hadExisting) {
+    if (!hadExisting) {
+      fs.renameSync(stageDir, dst);
+      return dst;
+    }
+
+    let movedToBackup = false;
+    try {
       fs.rmSync(backupDir, { recursive: true, force: true });
       fs.renameSync(dst, backupDir);
+      movedToBackup = true;
+    } catch (err) {
+      const locked = err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES';
+      if (!locked) throw err;
+      // Fallback when host app (e.g. Antigravity on Windows) watches the plugin directory.
+      syncStageIntoExisting(stageDir, dst);
+      return dst;
     }
 
     try {
       fs.renameSync(stageDir, dst);
-      if (hadExisting) {
+      if (movedToBackup) {
         fs.rmSync(backupDir, { recursive: true, force: true });
       }
     } catch (swapErr) {
-      // Restore backup on failed activation.
-      if (hadExisting && fs.existsSync(backupDir) && !fs.existsSync(dst)) {
+      if (movedToBackup && fs.existsSync(backupDir) && !fs.existsSync(dst)) {
         fs.renameSync(backupDir, dst);
       }
       throw swapErr;
