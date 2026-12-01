@@ -1,3 +1,4 @@
+<img width="1280" height="640" alt="Code_Generated_Image" src="https://github.com/user-attachments/assets/356306a5-ad13-46c4-8159-d59d938f3bee" />
 # antigravity-quota-guard (`agy-guard`)
 
 > Local-first **Quota Autopsy**, **Cold-Start Config Auditor**, and **zero-dependency lifecycle hooks** to curb Google Antigravity Orchestrator cache-miss burn.
