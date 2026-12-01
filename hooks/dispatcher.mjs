@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+import fs from 'node:fs';
+import { loadConfig } from '../lib/config.mjs';
+import {
+  acquireSessionLock,
+  getStateDir,
+  getStateFilePath,
+  loadState,
+  pruneExpiredStateFiles,
+  releaseSessionLock,
+  saveStateAtomic,
+  syncStateWithTranscript,
+} from '../lib/state.mjs';
+import { handlePostToolUse } from './post-tool-use.mjs';
+import { handlePreInvocation } from './pre-invocation.mjs';
+import { handlePreToolUse } from './pre-tool-use.mjs';
+
+function readStdinSync() {
+  try {
+    return fs.readFileSync(0, 'utf8');
+  } catch {
+    return '';
+  }
+}
+
+function failOpenResponse(eventName) {
+  return eventName === 'PreToolUse' ? { decision: 'allow' } : {};
+}
+
+function main() {
+  const argEvent = process.argv[2] || '';
+  let lockPath = null;
+  try {
+    const raw = readStdinSync();
+    const payload = raw && raw.trim() ? JSON.parse(raw) : {};
+    const eventName = argEvent || payload.hookEventName || '';
+
+    const config = loadConfig();
+    if (!config.enabled) {
+      process.stdout.write(JSON.stringify(failOpenResponse(eventName)));
+      return;
+    }
+
+    const conversationId = String(payload.conversationId || '');
+    const transcriptPath = String(payload.transcriptPath || '');
+    const statePath = getStateFilePath({ conversationId, transcriptPath });
+
+    // Serialize concurrent parallel tool hooks per session.
+    lockPath = acquireSessionLock(statePath);
+    if (!lockPath) {
+      // Could not acquire lock within bounded wait -> strict fail-open.
+      process.stdout.write(JSON.stringify(failOpenResponse(eventName)));
+      return;
+    }
+
+    const state = loadState(statePath, conversationId);
+    const isFreshSession = state.turnCount === 0 && state.byteOffset === 0;
+
+    // Incrementally sync with transcript so compaction boundaries and turn counts are always fresh.
+    syncStateWithTranscript(state, transcriptPath);
+
+    let result;
+    if (eventName === 'PreInvocation') {
+      result = handlePreInvocation(payload, state, config);
+    } else if (eventName === 'PreToolUse') {
+      result = handlePreToolUse(payload, state, config);
+    } else if (eventName === 'PostToolUse') {
+      result = handlePostToolUse(payload, state, config);
+    } else {
+      result = {};
+    }
+
+    const saved = saveStateAtomic(statePath, state);
+    if (isFreshSession) {
+      pruneExpiredStateFiles(getStateDir());
+    }
+
+    // Fail-open guarantee: never emit a PreToolUse denial if the escape-hatch state failed to persist.
+    if (!saved && eventName === 'PreToolUse' && result?.decision === 'deny') {
+      result = { decision: 'allow' };
+    }
+
+    process.stdout.write(JSON.stringify(result || failOpenResponse(eventName)));
+  } catch {
+    process.stdout.write(JSON.stringify(failOpenResponse(argEvent)));
+  } finally {
+    releaseSessionLock(lockPath);
+  }
+}
+
+main();

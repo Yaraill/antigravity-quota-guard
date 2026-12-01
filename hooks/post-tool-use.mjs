@@ -1,0 +1,157 @@
+import crypto from 'node:crypto';
+import path from 'node:path';
+import { hashCanonicalPath } from '../lib/paths.mjs';
+import {
+  getFileStatsSafe,
+  resolveToolFilePath,
+  toByteOffset,
+  toLineBound,
+} from './pre-tool-use.mjs';
+
+const READ_TOOLS = new Set(['read_file', 'view_file']);
+
+const EDIT_TOOLS = new Set([
+  'edit_file',
+  'write_file',
+  'replace_file_content',
+  'multi_replace_file_content',
+  'write_to_file',
+]);
+
+/**
+ * Produces a secret-free label for loop warnings (never stores command arguments,
+ * environment variables, URLs, tokens, or file paths).
+ */
+export function safeCommandLabel(toolName, args) {
+  if (toolName !== 'run_command') return toolName;
+  const raw = String(args?.CommandLine ?? args?.command ?? '').trim();
+  if (!raw) return 'run_command';
+  // Extract only the leading executable name (strip path and any arguments).
+  const firstToken = raw.split(/\s+/)[0].replace(/^["']|["']$/g, '');
+  const base = path.basename(firstToken).replace(/[^A-Za-z0-9._-]/g, '').slice(0, 32);
+  return base ? `run_command (${base})` : 'run_command';
+}
+
+/**
+ * Normalizes noisy error messages (line/col numbers, hex addresses, timestamps)
+ * into a hash signature without persisting raw command text.
+ */
+export function normalizeErrorSignature(toolName, args, errorText) {
+  const cmd =
+    toolName === 'run_command'
+      ? String(args?.CommandLine ?? args?.command ?? '').trim().slice(0, 120)
+      : '';
+  const cleanedErr = String(errorText || '')
+    .toLowerCase()
+    .replace(/0x[0-9a-f]+/g, '0xHEX')
+    .replace(/\b\d{4}-\d{2}-\d{2}[t ]\d{2}:\d{2}:\d{2}(?:\.\d+)?z?\b/g, 'TS')
+    .replace(/:\d+:\d+/g, ':L:C')
+    .replace(/\bline\s+\d+/g, 'line N')
+    .replace(/\b\d+ms\b/g, 'Nms')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+
+  const rawKey = `${toolName}|${cmd}|${cleanedErr}`;
+  return crypto.createHash('sha256').update(rawKey).digest('hex').slice(0, 16);
+}
+
+export function handlePostToolUse(payload, state, config) {
+  if (!config.enabled) return {};
+
+  const toolCall = payload?.toolCall || {};
+  const toolName = String(toolCall.name || '').toLowerCase();
+  const args = toolCall.args && typeof toolCall.args === 'object' ? toolCall.args : {};
+  const errorText = typeof payload?.error === 'string' ? payload.error.trim() : '';
+  const payloadCwd = typeof payload?.cwd === 'string' ? payload.cwd : process.cwd();
+
+  // 1. Record ONLY confirmed-successful reads (with ByteOffset & hashed path).
+  if (READ_TOOLS.has(toolName) && !errorText) {
+    const rawPath = args.Path ?? args.AbsolutePath ?? args.path ?? args.file_path ?? '';
+    if (rawPath && typeof rawPath === 'string') {
+      const resolved = resolveToolFilePath(rawPath, payloadCwd);
+      const stats = getFileStatsSafe(resolved);
+      if (stats) {
+        const pathHash = hashCanonicalPath(resolved, payloadCwd);
+        const startLine = toLineBound(args.StartLine ?? args.startLine ?? args.start_line, 1);
+        const endLine = toLineBound(
+          args.EndLine ?? args.endLine ?? args.end_line,
+          Number.MAX_SAFE_INTEGER
+        );
+        const byteOffset = toByteOffset(args.ByteOffset ?? args.byteOffset ?? args.byte_offset);
+
+        // Update existing identical entry or push new bounded entry.
+        const existing = state.recentReads.find(
+          (r) =>
+            r.epoch === state.epoch &&
+            r.pathHash === pathHash &&
+            r.startLine === startLine &&
+            r.endLine === endLine &&
+            (r.byteOffset ?? 0) === byteOffset &&
+            r.mtimeMs === stats.mtimeMs &&
+            r.size === stats.size
+        );
+        if (existing) {
+          existing.turn = state.turnCount;
+        } else {
+          state.recentReads.push({
+            pathHash,
+            startLine,
+            endLine,
+            byteOffset,
+            mtimeMs: stats.mtimeMs,
+            size: stats.size,
+            turn: state.turnCount,
+            epoch: state.epoch,
+          });
+          if (state.recentReads.length > 60) {
+            state.recentReads = state.recentReads.slice(-60);
+          }
+        }
+      }
+    }
+    return {};
+  }
+
+  // 2. Successful file mutation = real progress -> invalidate cached reads & reset loop streak.
+  if (EDIT_TOOLS.has(toolName) && !errorText) {
+    state.lastCodeEditTurn = state.turnCount;
+    state.recentErrors = [];
+    state.lastLoopWarnedSig = '';
+    state.lastLoopWarnedCount = 0;
+
+    const rawPath = args.Path ?? args.TargetFile ?? args.path ?? '';
+    if (rawPath && typeof rawPath === 'string') {
+      const resolved = resolveToolFilePath(rawPath, payloadCwd);
+      const pathHash = hashCanonicalPath(resolved, payloadCwd);
+      state.recentReads = state.recentReads.filter((r) => r.pathHash !== pathHash);
+      for (const k of Object.keys(state.deniedReads)) {
+        if (k.startsWith(`${pathHash}:`)) delete state.deniedReads[k];
+      }
+    }
+    return {};
+  }
+
+  // 3. Track errors for progress-aware loop/thrashing detection (storing secret-free label only).
+  if (errorText) {
+    const sig = normalizeErrorSignature(toolName, args, errorText);
+    const label = safeCommandLabel(toolName, args);
+
+    state.recentErrors.push({
+      sig,
+      tool: toolName,
+      label,
+      turn: state.turnCount,
+      lastEditTurn: state.lastCodeEditTurn,
+    });
+    if (state.recentErrors.length > 16) {
+      state.recentErrors = state.recentErrors.slice(-16);
+    }
+  } else if (toolName === 'run_command') {
+    state.recentErrors = [];
+    state.lastLoopWarnedSig = '';
+    state.lastLoopWarnedCount = 0;
+  }
+
+  return {};
+}
