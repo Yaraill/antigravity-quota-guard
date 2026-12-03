@@ -11,6 +11,7 @@ import {
   saveStateAtomic,
   syncStateWithTranscript,
 } from '../lib/state.mjs';
+import { recordStatsDelta } from '../lib/stats.mjs';
 import { handlePostToolUse } from './post-tool-use.mjs';
 import { handlePreInvocation } from './pre-invocation.mjs';
 import { handlePreToolUse } from './pre-tool-use.mjs';
@@ -34,8 +35,9 @@ function main() {
     const raw = readStdinSync();
     const payload = raw && raw.trim() ? JSON.parse(raw) : {};
     const eventName = argEvent || payload.hookEventName || '';
+    const payloadCwd = typeof payload?.cwd === 'string' && payload.cwd ? payload.cwd : process.cwd();
 
-    const config = loadConfig();
+    const config = loadConfig({ cwd: payloadCwd });
     if (!config.enabled) {
       process.stdout.write(JSON.stringify(failOpenResponse(eventName)));
       return;
@@ -55,15 +57,16 @@ function main() {
 
     const state = loadState(statePath, conversationId);
     const isFreshSession = state.turnCount === 0 && state.byteOffset === 0;
+    const statsDelta = { hookInvocations: 1 };
 
     // Incrementally sync with transcript so compaction boundaries and turn counts are always fresh.
-    syncStateWithTranscript(state, transcriptPath);
+    syncStateWithTranscript(state, transcriptPath, statsDelta);
 
     let result;
     if (eventName === 'PreInvocation') {
-      result = handlePreInvocation(payload, state, config);
+      result = handlePreInvocation(payload, state, config, statsDelta);
     } else if (eventName === 'PreToolUse') {
-      result = handlePreToolUse(payload, state, config);
+      result = handlePreToolUse(payload, state, config, statsDelta);
     } else if (eventName === 'PostToolUse') {
       result = handlePostToolUse(payload, state, config);
     } else {
@@ -78,7 +81,12 @@ function main() {
     // Fail-open guarantee: never emit a PreToolUse denial if the escape-hatch state failed to persist.
     if (!saved && eventName === 'PreToolUse' && result?.decision === 'deny') {
       result = { decision: 'allow' };
+      delete statsDelta.duplicateReadsBlocked;
+      delete statsDelta.estSavedReadTokens;
     }
+
+    // Best-effort anonymous counter persistence outside the session lock if desired, or right before releasing.
+    recordStatsDelta(statsDelta);
 
     process.stdout.write(JSON.stringify(result || failOpenResponse(eventName)));
   } catch {

@@ -1,4 +1,5 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 import path from 'node:path';
 import { hashCanonicalPath } from '../lib/paths.mjs';
 import {
@@ -7,6 +8,9 @@ import {
   toByteOffset,
   toLineBound,
 } from './pre-tool-use.mjs';
+
+export const READ_MAX_BYTES = 46_080;
+export const READ_MAX_LINES = 800;
 
 const READ_TOOLS = new Set(['read_file', 'view_file']);
 
@@ -56,6 +60,30 @@ export function normalizeErrorSignature(toolName, args, errorText) {
   return crypto.createHash('sha256').update(rawKey).digest('hex').slice(0, 16);
 }
 
+/**
+ * Checks whether a read_file / view_file call may have been truncated by
+ * Antigravity's per-read caps (800 lines or 46,080 bytes).
+ */
+export function isReadPotentiallyTruncated(
+  resolvedPath,
+  stats,
+  startLine,
+  endLine,
+  hasExplicitEnd
+) {
+  try {
+    if (!stats || stats.size > READ_MAX_BYTES) return true;
+    if (hasExplicitEnd) {
+      return endLine - startLine + 1 > READ_MAX_LINES;
+    }
+    const content = fs.readFileSync(resolvedPath, 'utf8');
+    const lineCount = content.length === 0 ? 0 : content.split('\n').length;
+    return lineCount - startLine + 1 > READ_MAX_LINES;
+  } catch {
+    return true;
+  }
+}
+
 export function handlePostToolUse(payload, state, config) {
   if (!config.enabled) return {};
 
@@ -74,10 +102,24 @@ export function handlePostToolUse(payload, state, config) {
       if (stats) {
         const pathHash = hashCanonicalPath(resolved, payloadCwd);
         const startLine = toLineBound(args.StartLine ?? args.startLine ?? args.start_line, 1);
-        const endLine = toLineBound(
-          args.EndLine ?? args.endLine ?? args.end_line,
-          Number.MAX_SAFE_INTEGER
+        const rawEndArg = args.EndLine ?? args.endLine ?? args.end_line;
+        const hasExplicitEnd =
+          rawEndArg !== undefined &&
+          rawEndArg !== null &&
+          Number.isFinite(Number(rawEndArg)) &&
+          Number(rawEndArg) > 0;
+        const parsedEnd = hasExplicitEnd
+          ? toLineBound(rawEndArg, Number.MAX_SAFE_INTEGER)
+          : Number.MAX_SAFE_INTEGER;
+        const truncated = isReadPotentiallyTruncated(
+          resolved,
+          stats,
+          startLine,
+          parsedEnd,
+          hasExplicitEnd
         );
+        // Never persist MAX_SAFE_INTEGER for unbounded reads that may have been truncated.
+        const storedEndLine = truncated && !hasExplicitEnd ? null : parsedEnd;
         const byteOffset = toByteOffset(args.ByteOffset ?? args.byteOffset ?? args.byte_offset);
 
         // Update existing identical entry or push new bounded entry.
@@ -86,7 +128,8 @@ export function handlePostToolUse(payload, state, config) {
             r.epoch === state.epoch &&
             r.pathHash === pathHash &&
             r.startLine === startLine &&
-            r.endLine === endLine &&
+            r.endLine === storedEndLine &&
+            Boolean(r.truncated) === truncated &&
             (r.byteOffset ?? 0) === byteOffset &&
             r.mtimeMs === stats.mtimeMs &&
             r.size === stats.size
@@ -97,7 +140,8 @@ export function handlePostToolUse(payload, state, config) {
           state.recentReads.push({
             pathHash,
             startLine,
-            endLine,
+            endLine: storedEndLine,
+            truncated,
             byteOffset,
             mtimeMs: stats.mtimeMs,
             size: stats.size,

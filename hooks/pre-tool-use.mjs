@@ -56,7 +56,19 @@ export function toByteOffset(val) {
   return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
 }
 
-export function handlePreToolUse(payload, state, config) {
+function addStat(statsDelta, key, amount = 1) {
+  if (!statsDelta || typeof statsDelta !== 'object') return;
+  statsDelta[key] = (statsDelta[key] || 0) + amount;
+}
+
+function estimateReadTokens(fileSize, reqStart, reqEnd, hasExplicitEnd) {
+  const bytes = !hasExplicitEnd
+    ? Math.min(fileSize, 46_080)
+    : Math.min(fileSize, Math.min(46_080, Math.max(1, reqEnd - reqStart + 1) * 45));
+  return Math.max(1, Math.round(bytes / 4));
+}
+
+export function handlePreToolUse(payload, state, config, statsDelta = null) {
   if (!config.enabled) return { decision: 'allow' };
 
   const toolCall = payload?.toolCall || {};
@@ -67,6 +79,7 @@ export function handlePreToolUse(payload, state, config) {
   // 1. Duplicate Read Blocker
   //    - Checks only reads confirmed successful in PostToolUse
   //    - Scoped to current compaction epoch, recent turn window, ByteOffset, and file mtime/size
+  //    - Respects potentially truncated reads so continuation slices are never falsely blocked
   //    - Includes automatic retry escape hatch so the agent never resorts to `cat`
   if (READ_TOOLS.has(toolName)) {
     const rawPath = args.Path ?? args.AbsolutePath ?? args.path ?? args.file_path ?? '';
@@ -78,32 +91,53 @@ export function handlePreToolUse(payload, state, config) {
 
     const pathHash = hashCanonicalPath(resolved, payloadCwd);
     const reqStart = toLineBound(args.StartLine ?? args.startLine ?? args.start_line, 1);
-    const reqEnd = toLineBound(
-      args.EndLine ?? args.endLine ?? args.end_line,
-      Number.MAX_SAFE_INTEGER
-    );
+    const rawEndArg = args.EndLine ?? args.endLine ?? args.end_line;
+    const hasExplicitEnd =
+      rawEndArg !== undefined &&
+      rawEndArg !== null &&
+      Number.isFinite(Number(rawEndArg)) &&
+      Number(rawEndArg) > 0;
+    const reqEnd = hasExplicitEnd
+      ? toLineBound(rawEndArg, Number.MAX_SAFE_INTEGER)
+      : Number.MAX_SAFE_INTEGER;
     const reqByteOffset = toByteOffset(args.ByteOffset ?? args.byteOffset ?? args.byte_offset);
 
     const turnNow = state.turnCount;
     const windowTurns = config.duplicateReadWindowTurns;
-    const dupKey = `${pathHash}:${reqStart}:${reqEnd}:${reqByteOffset}:${stats.mtimeMs}:${stats.size}`;
+    const dupKey = `${pathHash}:${reqStart}:${hasExplicitEnd ? reqEnd : 'EOF'}:${reqByteOffset}:${stats.mtimeMs}:${stats.size}`;
 
     // Prune stale read records outside current compaction epoch or turn window.
     state.recentReads = state.recentReads.filter(
       (r) => r.epoch === state.epoch && turnNow - r.turn <= windowTurns
     );
 
-    const matchingRead = state.recentReads.find(
-      (r) =>
-        r.pathHash === pathHash &&
-        r.mtimeMs === stats.mtimeMs &&
-        r.size === stats.size &&
-        (r.byteOffset ?? 0) === reqByteOffset &&
-        r.startLine <= reqStart &&
-        r.endLine >= reqEnd
-    );
+    const matchingRead = state.recentReads.find((r) => {
+      if (
+        r.pathHash !== pathHash ||
+        r.mtimeMs !== stats.mtimeMs ||
+        r.size !== stats.size ||
+        (r.byteOffset ?? 0) !== reqByteOffset
+      ) {
+        return false;
+      }
+      if (r.truncated || r.endLine === null) {
+        if (r.endLine === null) {
+          return !hasExplicitEnd && r.startLine === reqStart;
+        }
+        return hasExplicitEnd && r.startLine === reqStart && r.endLine === reqEnd;
+      }
+      return r.startLine <= reqStart && r.endLine >= reqEnd;
+    });
 
     if (matchingRead) {
+      const estTokens = estimateReadTokens(stats.size, reqStart, reqEnd, hasExplicitEnd);
+      if (config.observeOnly) {
+        addStat(statsDelta, 'observeOnlyEvents', 1);
+        addStat(statsDelta, 'duplicateReadsObserved', 1);
+        addStat(statsDelta, 'estObservedReadTokens', estTokens);
+        return { decision: 'allow' };
+      }
+
       const prevDenial = state.deniedReads[dupKey];
       const escapeActive =
         prevDenial &&
@@ -113,10 +147,13 @@ export function handlePreToolUse(payload, state, config) {
       if (escapeActive) {
         delete state.deniedReads[dupKey];
         matchingRead.turn = turnNow;
+        addStat(statsDelta, 'duplicateReadOverrides', 1);
         return { decision: 'allow' };
       }
 
       state.deniedReads[dupKey] = { turn: turnNow, epoch: state.epoch };
+      addStat(statsDelta, 'duplicateReadsBlocked', 1);
+      addStat(statsDelta, 'estSavedReadTokens', estTokens);
       const turnsAgo = Math.max(0, turnNow - matchingRead.turn);
       return {
         decision: 'deny',
@@ -130,13 +167,19 @@ export function handlePreToolUse(payload, state, config) {
     return { decision: 'allow' };
   }
 
-  // 2. Narrow Read-Only Command Allowlist Overwrite
+  // 2. Narrow Read-Only Command Allowlist Overwrite (opt-in via commandOverwrite: true)
   if (toolName === 'run_command' && config.commandOverwrite) {
     const cmdKey =
       'CommandLine' in args ? 'CommandLine' : 'command' in args ? 'command' : 'CommandLine';
     const cmdVal = args[cmdKey];
     const rewritten = rewriteReadOnlyCommand(cmdVal);
     if (rewritten && rewritten !== cmdVal) {
+      if (config.observeOnly) {
+        addStat(statsDelta, 'observeOnlyEvents', 1);
+        addStat(statsDelta, 'commandOverwritesObserved', 1);
+        return { decision: 'allow' };
+      }
+      addStat(statsDelta, 'commandOverwritesApplied', 1);
       return {
         decision: 'allow',
         overwrite: { [cmdKey]: rewritten },
@@ -153,6 +196,12 @@ export function handlePreToolUse(payload, state, config) {
         ? args.tasks.length
         : Math.max(1, Number(args.n) || 1);
       if (workerCount >= config.swarmAskMinWorkers) {
+        if (config.observeOnly) {
+          addStat(statsDelta, 'observeOnlyEvents', 1);
+          addStat(statsDelta, 'swarmGatesObserved', 1);
+          return { decision: 'allow' };
+        }
+        addStat(statsDelta, 'swarmGatesPrompted', 1);
         return {
           decision: 'ask',
           reason: `[agy-guard] Swarm requests spawning ${workerCount} parallel workers (each consumes shared quota). Confirm to proceed.`,

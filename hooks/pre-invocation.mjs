@@ -44,7 +44,12 @@ export function computeUnprogressedErrorStreak(state) {
   return { count, sig: latest.sig, label: latest.label };
 }
 
-export function handlePreInvocation(payload, state, config) {
+function addStat(statsDelta, key, amount = 1) {
+  if (!statsDelta || typeof statsDelta !== 'object') return;
+  statsDelta[key] = (statsDelta[key] || 0) + amount;
+}
+
+export function handlePreInvocation(payload, state, config, statsDelta = null) {
   if (!config.enabled) return {};
 
   // Scope error streaks to the active user prompt so a new prompt is never blocked
@@ -73,18 +78,45 @@ export function handlePreInvocation(payload, state, config) {
       config.contextWarnStepTokens;
     if (bucket > state.lastWarnedCtxBucket) {
       state.lastWarnedCtxBucket = bucket;
-      injectSteps.push(
-        makeUserOnlyNotice(
-          `> **[agy-guard]** Active context reached **${fmtK(state.lastTotalInput)} tokens** ` +
-            `(session uncached: ${fmtK(state.totalUncached)}, swaps: ${state.swapCount}). ` +
-            `Any Orchestrator model swap at this depth can burn ~${fmtK(Math.round(state.lastTotalInput * 0.8))}+ uncached tokens in a single turn. ` +
-            `Consider running \`/compact\` or starting a fresh thread at the next task boundary.`
-        )
-      );
+      addStat(statsDelta, 'contextWarnings', 1);
+      if (config.observeOnly) {
+        addStat(statsDelta, 'observeOnlyEvents', 1);
+      } else {
+        injectSteps.push(
+          makeUserOnlyNotice(
+            `> **[agy-guard]** Active context reached **${fmtK(state.lastTotalInput)} tokens** ` +
+              `(session uncached: ${fmtK(state.totalUncached)}, swaps: ${state.swapCount}). ` +
+              `Any Orchestrator model swap at this depth can burn ~${fmtK(Math.round(state.lastTotalInput * 0.8))}+ uncached tokens in a single turn. ` +
+              `Consider running \`/compact\` or starting a fresh thread at the next task boundary.`
+          )
+        );
+      }
     }
   }
 
-  // 2. Live Model-Swap Cache-Miss Alert (user-only markdown)
+  // 2. Cumulative Session Uncached Budget Warning (user-only markdown, persists across compactions)
+  if (config.sessionWarnUncachedTokens > 0 && state.totalUncached >= config.sessionWarnUncachedTokens) {
+    const budgetBucket =
+      Math.floor(state.totalUncached / config.sessionWarnUncachedTokens) *
+      config.sessionWarnUncachedTokens;
+    if (budgetBucket > (state.lastWarnedSessionBudgetBucket || 0)) {
+      state.lastWarnedSessionBudgetBucket = budgetBucket;
+      addStat(statsDelta, 'sessionBudgetWarnings', 1);
+      if (config.observeOnly) {
+        addStat(statsDelta, 'observeOnlyEvents', 1);
+      } else {
+        injectSteps.push(
+          makeUserOnlyNotice(
+            `> **[agy-guard]** Session uncached budget reached **${fmtK(state.totalUncached)} tokens** ` +
+              `(threshold step: ${fmtK(config.sessionWarnUncachedTokens)}, turns: ${state.turnCount}, swaps: ${state.swapCount}). ` +
+              `Consider wrapping up this task or starting a fresh conversation.`
+          )
+        );
+      }
+    }
+  }
+
+  // 3. Live Model-Swap Cache-Miss Alert (user-only markdown)
   const swap = state.lastSwapEvent;
   if (swap && swap.turn > state.lastSwapWarnedTurn) {
     const isHeavySwap =
@@ -93,27 +125,32 @@ export function handlePreInvocation(payload, state, config) {
 
     if (isHeavySwap) {
       state.lastSwapWarnedTurn = swap.turn;
-      const fromShort = shortModelName(swap.fromModel);
-      const toShort = shortModelName(swap.toModel);
-      const frontierTag = isFrontierReturn(
-        swap.fromModel,
-        swap.toModel,
-        config.modelTierWeights
-      )
-        ? ' *(frontier return - higher tier impact)*'
-        : '';
-
-      injectSteps.push(
-        makeUserOnlyNotice(
-          `> **[agy-guard]** Model swap **${fromShort} -> ${toShort}** burned **${fmtK(swap.uncachedInput)} uncached** ` +
-            `(${swap.cacheHitPct.toFixed(0)}% cache hit)${frontierTag}. ` +
-            `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`
+      addStat(statsDelta, 'swapAlerts', 1);
+      if (config.observeOnly) {
+        addStat(statsDelta, 'observeOnlyEvents', 1);
+      } else {
+        const fromShort = shortModelName(swap.fromModel);
+        const toShort = shortModelName(swap.toModel);
+        const frontierTag = isFrontierReturn(
+          swap.fromModel,
+          swap.toModel,
+          config.modelTierWeights
         )
-      );
+          ? ' *(frontier return - higher tier impact)*'
+          : '';
+
+        injectSteps.push(
+          makeUserOnlyNotice(
+            `> **[agy-guard]** Model swap **${fromShort} -> ${toShort}** burned **${fmtK(swap.uncachedInput)} uncached** ` +
+              `(${swap.cacheHitPct.toFixed(0)}% cache hit)${frontierTag}. ` +
+              `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`
+          )
+        );
+      }
     }
   }
 
-  // 3. Progress-Aware Loop / Thrashing Breaker
+  // 4. Progress-Aware Loop / Thrashing Breaker
   const streak = computeUnprogressedErrorStreak(state);
   if (streak.count > 0) {
     if (config.hardLoopLimit > 0 && streak.count >= config.hardLoopLimit) {
@@ -121,33 +158,42 @@ export function handlePreInvocation(payload, state, config) {
       state.recentErrors = [];
       state.lastLoopWarnedSig = '';
       state.lastLoopWarnedCount = 0;
-      return {
-        injectSteps: [
-          {
-            errorMessage: {
-              userMessage:
-                `[agy-guard] Stopped potential thrashing loop: "${streak.label}" failed ` +
-                `${streak.count} consecutive times with the same error signature and no file edits in between. ` +
-                `Send a new message to continue, or adjust hardLoopLimit in ~/.gemini/config/agy-guard.json.`,
+      if (config.observeOnly) {
+        addStat(statsDelta, 'observeOnlyEvents', 1);
+        addStat(statsDelta, 'loopTerminationsObserved', 1);
+      } else {
+        addStat(statsDelta, 'loopTerminations', 1);
+        return {
+          injectSteps: [
+            {
+              errorMessage: {
+                userMessage:
+                  `[agy-guard] Stopped potential thrashing loop: "${streak.label}" failed ` +
+                  `${streak.count} consecutive times with the same error signature and no file edits in between. ` +
+                  `Send a new message to continue, or adjust hardLoopLimit in ~/.gemini/config/agy-guard.json.`,
+              },
             },
-          },
-        ],
-        terminationBehavior: 'terminate',
-      };
-    }
-
-    if (
+          ],
+          terminationBehavior: 'terminate',
+        };
+      }
+    } else if (
       streak.count >= config.loopWarnThreshold &&
       (streak.sig !== state.lastLoopWarnedSig || streak.count > state.lastLoopWarnedCount)
     ) {
       state.lastLoopWarnedSig = streak.sig;
       state.lastLoopWarnedCount = streak.count;
-      injectSteps.push(
-        makeUserOnlyNotice(
-          `> **[agy-guard]** Loop warning: \`${streak.label}\` failed **${streak.count}x in a row** ` +
-            `with the same error signature and no intervening code edits. Interrupt if the agent is stuck.`
-        )
-      );
+      addStat(statsDelta, 'loopWarnings', 1);
+      if (config.observeOnly) {
+        addStat(statsDelta, 'observeOnlyEvents', 1);
+      } else {
+        injectSteps.push(
+          makeUserOnlyNotice(
+            `> **[agy-guard]** Loop warning: \`${streak.label}\` failed **${streak.count}x in a row** ` +
+              `with the same error signature and no intervening code edits. Interrupt if the agent is stuck.`
+          )
+        );
+      }
     }
   }
 

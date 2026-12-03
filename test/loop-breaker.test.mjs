@@ -85,3 +85,43 @@ test('PreInvocation emits user_markdown warnings on context threshold and heavy 
   const res2 = handlePreInvocation({}, state, DEFAULT_CONFIG);
   assert.deepEqual(res2, {});
 });
+
+test('sessionWarnUncachedTokens fires across compactions and observeOnly records without interrupting', () => {
+  const state = createInitialState('conv-budget');
+  state.turnCount = 20;
+  state.lastTotalInput = 40_000; // below contextWarnTokens
+  state.totalUncached = 520_000; // crosses 500K session budget
+
+  const delta1 = {};
+  const res1 = handlePreInvocation({}, state, DEFAULT_CONFIG, delta1);
+  assert.equal(res1.injectSteps.length, 1);
+  assert.match(res1.injectSteps[0].systemMessage.metadata.user_markdown, /Session uncached budget reached/);
+  assert.equal(delta1.sessionBudgetWarnings, 1);
+
+  // Even if compaction resets context bucket, session budget bucket stays at 500K until 1M
+  state.epoch += 1;
+  state.lastWarnedCtxBucket = 0;
+  state.totalUncached = 750_000;
+  assert.deepEqual(handlePreInvocation({}, state, DEFAULT_CONFIG), {});
+
+  state.totalUncached = 1_050_000;
+  const res2 = handlePreInvocation({}, state, DEFAULT_CONFIG);
+  assert.equal(res2.injectSteps.length, 1);
+  assert.match(res2.injectSteps[0].systemMessage.metadata.user_markdown, /1\.05M tokens/);
+
+  // observeOnly suppresses terminationBehavior & injectSteps while incrementing statsDelta
+  state.recentErrors = [
+    { sig: 'err1', tool: 'run_command', label: 'run_command (npm)', turn: 21, lastEditTurn: -1 },
+    { sig: 'err1', tool: 'run_command', label: 'run_command (npm)', turn: 22, lastEditTurn: -1 },
+    { sig: 'err1', tool: 'run_command', label: 'run_command (npm)', turn: 23, lastEditTurn: -1 },
+  ];
+  state.lastCodeEditTurn = -1;
+  state.totalUncached = 1_600_000;
+  const obsCfg = { ...DEFAULT_CONFIG, observeOnly: true, hardLoopLimit: 3 };
+  const obsDelta = {};
+  const obsRes = handlePreInvocation({ lastUserInput: 'Fix build' }, state, obsCfg, obsDelta);
+  assert.deepEqual(obsRes, {});
+  assert.equal(obsDelta.sessionBudgetWarnings, 1);
+  assert.equal(obsDelta.loopTerminationsObserved, 1);
+  assert.equal(obsDelta.observeOnlyEvents, 2);
+});

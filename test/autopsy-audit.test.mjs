@@ -8,6 +8,8 @@ import { fileURLToPath } from 'node:url';
 import { installPlugin, parseFlags } from '../bin/agy-guard.mjs';
 import { formatAuditReport, runAudit } from '../lib/audit.mjs';
 import { formatAutopsyReport, runAutopsy } from '../lib/autopsy.mjs';
+import { applyConfigProfile, loadConfigWithDiagnostics } from '../lib/config.mjs';
+import { createEmptyStats, formatStatsReport, loadStats, recordStatsDelta, resetStats } from '../lib/stats.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -200,4 +202,199 @@ test('dispatcher subprocess fails open on malformed stdin for PreToolUse and Pre
     encoding: 'utf8',
   });
   assert.deepEqual(JSON.parse(outInv), {});
+});
+
+test('runAutopsy ignores post-edit re-reads as duplicates and reports telemetry gaps', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-autopsy-edit-'));
+  try {
+    const logDir = path.join(
+      tmpHome,
+      '.gemini',
+      'antigravity',
+      'brain',
+      'edit-sess-01',
+      '.system_generated',
+      'logs'
+    );
+    fs.mkdirSync(logDir, { recursive: true });
+    const tx = path.join(logDir, 'transcript.jsonl');
+    const nowIso = new Date().toISOString();
+
+    const records = [
+      {
+        type: 'PLANNER_RESPONSE',
+        created_at: nowIso,
+        model: 'gemini-4-neon-high',
+        input_tokens: 1000,
+        cache_read_tokens: 0,
+        tool_calls: [
+          { name: 'read_file', args: { Path: '/tmp/app/index.js', StartLine: 1, EndLine: 50 } },
+          { name: 'edit_file', args: { Path: '/tmp/app/index.js' } },
+          { name: 'read_file', args: { Path: '/tmp/app/index.js', StartLine: 1, EndLine: 50 } },
+        ],
+      },
+    ];
+    fs.writeFileSync(tx, records.map((r) => JSON.stringify(r)).join('\n') + '\n', 'utf8');
+
+    const rep = runAutopsy({ homeDir: tmpHome, days: 7 });
+    assert.equal(rep.wastePatterns.totalReads, 2);
+    assert.equal(rep.wastePatterns.duplicateReads, 0, 'post-edit read must not count as duplicate');
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('runAudit detects unused active MCP servers from 30d transcripts and preserves used ones', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-dead-mcp-'));
+  try {
+    const geminiDir = path.join(tmpHome, '.gemini');
+    const cfgDir = path.join(geminiDir, 'config');
+    const mcpDir = path.join(geminiDir, 'antigravity', 'mcp');
+    const logDir = path.join(geminiDir, 'antigravity', 'brain', 'sess-mcp-1', '.system_generated', 'logs');
+
+    fs.mkdirSync(path.join(mcpDir, 'rea'), { recursive: true });
+    fs.mkdirSync(path.join(mcpDir, 'netlify_netlify'), { recursive: true });
+    fs.mkdirSync(path.join(mcpDir, 'chrome_devtools'), { recursive: true });
+    fs.mkdirSync(logDir, { recursive: true });
+    fs.mkdirSync(cfgDir, { recursive: true });
+
+    fs.writeFileSync(
+      path.join(cfgDir, 'mcp_config.json'),
+      JSON.stringify({
+        mcpServers: {
+          rea: { command: 'echo' },
+          netlify_netlify: { command: 'echo' },
+          chrome_devtools: { command: 'echo' },
+        },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(path.join(mcpDir, 'rea', 'tool1.json'), '{"name":"t1"}', 'utf8');
+    fs.writeFileSync(path.join(mcpDir, 'netlify_netlify', 'tool2.json'), '{"name":"t2"}', 'utf8');
+    fs.writeFileSync(path.join(mcpDir, 'chrome_devtools', 'tool3.json'), '{"name":"t3"}', 'utf8');
+
+    const nowIso = new Date().toISOString();
+    const records = [
+      {
+        type: 'PLANNER_RESPONSE',
+        created_at: nowIso,
+        model: 'gemini-4-neon-high',
+        input_tokens: 1000,
+        tool_calls: [
+          { name: 'call_mcp_tool', args: { ServerName: '"netlify_netlify"', ToolName: '"list"' } },
+          { name: 'mcp_chrome_devtools_list_pages', args: {} },
+        ],
+      },
+    ];
+    fs.writeFileSync(
+      path.join(logDir, 'transcript.jsonl'),
+      records.map((r) => JSON.stringify(r)).join('\n') + '\n',
+      'utf8'
+    );
+
+    const audit = runAudit({ homeDir: tmpHome, cwd: tmpHome, usageDays: 30 });
+    assert.equal(audit.mcp.usageWindow.sessionsScanned, 1);
+    assert.equal(audit.mcp.unusedActive.length, 1);
+    assert.equal(audit.mcp.unusedActive[0].server, 'rea');
+
+    const reportText = formatAuditReport(audit);
+    assert.match(reportText, /UNUSED ACTIVE MCP SERVERS/);
+    assert.match(reportText, /\* rea /);
+    assert.match(reportText, /netlify_netlify.*1 calls\/30d/);
+    assert.match(reportText, /chrome_devtools.*1 calls\/30d/);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
+});
+
+test('config bounds validation, workspace .agy-guard.json override, and applyConfigProfile work safely', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-cfg-'));
+  try {
+    const userCfg = path.join(tmpDir, 'global', 'agy-guard.json');
+    const wsRoot = path.join(tmpDir, 'repo');
+    const wsSub = path.join(wsRoot, 'packages', 'app');
+    fs.mkdirSync(path.dirname(userCfg), { recursive: true });
+    fs.mkdirSync(path.join(wsRoot, '.git'), { recursive: true });
+    fs.mkdirSync(wsSub, { recursive: true });
+
+    // Write invalid bounds + custom weight in global config
+    fs.writeFileSync(
+      userCfg,
+      JSON.stringify({
+        contextWarnStepTokens: 0,
+        duplicateReadWindowTurns: -5,
+        loopWarnThreshold: 4,
+        hardLoopLimit: 2,
+        modelTierWeights: { custom_tier: 3.5, bad: -1 },
+      }),
+      'utf8'
+    );
+
+    // Workspace config sets observeOnly and custom session budget
+    const wsCfgPath = path.join(wsRoot, '.agy-guard.json');
+    fs.writeFileSync(
+      wsCfgPath,
+      JSON.stringify({ observeOnly: true, mode: 'observe', sessionWarnUncachedTokens: 250_000 }),
+      'utf8'
+    );
+
+    const diag = loadConfigWithDiagnostics({ configPath: userCfg, cwd: wsSub, homeDir: tmpDir });
+    assert.equal(diag.workspaceConfigPath, wsCfgPath);
+    assert.ok(diag.warnings.length >= 4, 'invalid bounds must produce diagnostics warnings');
+    assert.equal(diag.config.contextWarnStepTokens, 50_000, '0 step must fall back safely');
+    assert.equal(diag.config.duplicateReadWindowTurns, 12, 'negative turns must fall back safely');
+    assert.equal(diag.config.hardLoopLimit, 0, 'hardLoopLimit < loopWarnThreshold must reset safely');
+    assert.equal(diag.config.observeOnly, true, 'workspace .agy-guard.json must override global');
+    assert.equal(diag.config.sessionWarnUncachedTokens, 250_000);
+    assert.equal(diag.config.modelTierWeights.custom_tier, 3.5);
+
+    // applyConfigProfile preserves custom modelTierWeights
+    const { config: saver } = applyConfigProfile('saver', { targetPath: userCfg });
+    assert.equal(saver.mode, 'saver');
+    assert.equal(saver.commandOverwrite, true);
+    assert.equal(saver.hardLoopLimit, 5);
+    assert.equal(saver.modelTierWeights.custom_tier, 3.5);
+
+    // Mode CLI flag validation rejects invalid profiles
+    assert.throws(() => parseFlags('mode', ['turbo']), /Unknown profile/);
+    assert.deepEqual(parseFlags('mode', ['saver', '--workspace']), { profile: 'saver', workspace: true });
+    assert.deepEqual(parseFlags('stats', ['--reset', '--json']), { reset: true, json: true });
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('stats module and dispatcher subprocess honor workspace .agy-guard.json observeOnly without polluting host stats', () => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-stats-sub-'));
+  try {
+    const statsPath = path.join(tmpHome, 'agy-guard-stats.json');
+    assert.equal(recordStatsDelta({ duplicateReadsBlocked: 2, estSavedReadTokens: 1200 }, statsPath), true);
+    const loaded = loadStats(statsPath);
+    assert.equal(loaded.totals.duplicateReadsBlocked, 2);
+    assert.match(formatStatsReport(loaded), /Duplicate reads blocked\s*: 2/);
+    assert.equal(resetStats(statsPath), true);
+    assert.deepEqual(loadStats(statsPath).totals, createEmptyStats().totals);
+
+    // Subprocess dispatcher honoring workspace .agy-guard.json + writing isolated stats in tmpHome
+    const wsDir = path.join(tmpHome, 'proj');
+    fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(path.join(wsDir, '.agy-guard.json'), JSON.stringify({ observeOnly: true, commandOverwrite: true }), 'utf8');
+
+    const out = execFileSync(process.execPath, [DISPATCHER, 'PreToolUse'], {
+      input: JSON.stringify({
+        conversationId: 'sub-obs-1',
+        cwd: wsDir,
+        toolCall: { name: 'run_command', args: { CommandLine: 'git diff' } },
+      }),
+      env: { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome },
+      encoding: 'utf8',
+    });
+    assert.deepEqual(JSON.parse(out), { decision: 'allow' });
+
+    const childStats = loadStats(path.join(tmpHome, '.gemini', 'config', 'agy-guard-stats.json'));
+    assert.equal(childStats.totals.hookInvocations, 1);
+    assert.equal(childStats.totals.commandOverwritesObserved, 1);
+  } finally {
+    fs.rmSync(tmpHome, { recursive: true, force: true });
+  }
 });

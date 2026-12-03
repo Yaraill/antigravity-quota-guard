@@ -44,6 +44,23 @@ test('normalizeRecord is schema-tolerant across camelCase, snake_case, and malfo
 
   const cp = normalizeRecord(JSON.stringify({ type: 'CHECKPOINT', source: 'SYSTEM' }));
   assert.equal(cp.kind, 'compaction');
+
+  // Unwrap JSON-quoted tool call arg values emitted by Antigravity transcripts
+  const quoted = normalizeRecord(
+    JSON.stringify({
+      type: 'PLANNER_RESPONSE',
+      model: 'gemini-4-neon-high',
+      input_tokens: 500,
+      tool_calls: [
+        {
+          name: 'call_mcp_tool',
+          args: { ServerName: '"netlify_netlify"', Path: '"C:\\\\src\\\\app.ts"' },
+        },
+      ],
+    })
+  );
+  assert.equal(quoted.toolCalls[0].args.ServerName, 'netlify_netlify');
+  assert.equal(quoted.toolCalls[0].args.Path, 'C:\\src\\app.ts');
 });
 
 test('readTranscriptDelta reads incrementally, preserves aligned tail boundaries, and resets on compaction', () => {
@@ -118,4 +135,39 @@ test('saveStateAtomic, session lock, and loadState recovery work cleanly', () =>
   assert.equal(recovered.turnCount, 0);
 
   fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('readTranscriptDelta and syncStateWithTranscript expose telemetryGap when delta cap skips bytes', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-gap-'));
+  try {
+    const tx = path.join(tmpDir, 'large.jsonl');
+    const lineA = JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 100 }) + '\n';
+    const lineB = JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 200 }) + '\n';
+    const lineC = JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', input_tokens: 300 }) + '\n';
+    fs.writeFileSync(tx, lineA + lineB + lineC, 'utf8');
+
+    const deltaRes = readTranscriptDelta(tx, 0, {
+      maxInitialBytes: Buffer.byteLength(lineC, 'utf8'),
+    });
+    assert.equal(deltaRes.telemetryGap, true);
+    assert.ok(deltaRes.skippedBytes > 0);
+    assert.equal(deltaRes.events.length, 1);
+
+    // Also test via syncStateWithTranscript + statsDelta
+    const tx2 = path.join(tmpDir, 'syncgap.jsonl');
+    const hugePad = 'z'.repeat(4 * 1024 * 1024 + 512);
+    const bigLine = JSON.stringify({ type: 'OTHER', note: hugePad }) + '\n';
+    fs.writeFileSync(tx2, bigLine + lineC, 'utf8');
+
+    const st = createInitialState('conv-gap');
+    const statsDelta = {};
+    syncStateWithTranscript(st, tx2, statsDelta);
+    assert.equal(st.telemetryGap, true);
+    assert.equal(st.telemetryGapCount, 1);
+    assert.ok(st.telemetryGapBytes > 0);
+    assert.equal(statsDelta.telemetryGapEvents, 1);
+    assert.ok(statsDelta.telemetryGapBytes > 0);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });

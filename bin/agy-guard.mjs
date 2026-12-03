@@ -3,10 +3,20 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createInterface } from 'node:readline/promises';
 import { formatAuditReport, runAudit } from '../lib/audit.mjs';
 import { formatAutopsyReport, runAutopsy } from '../lib/autopsy.mjs';
-import { DEFAULT_CONFIG, getUserConfigPath, loadConfig } from '../lib/config.mjs';
+import { formatCompareReport, runCompare } from '../lib/compare.mjs';
+import {
+  applyConfigProfile,
+  CONFIG_PROFILES,
+  DEFAULT_CONFIG,
+  getUserConfigPath,
+  loadConfigWithDiagnostics,
+} from '../lib/config.mjs';
+import { formatDoctorReport, runDoctor } from '../lib/doctor.mjs';
 import { getStateDir } from '../lib/state.mjs';
+import { formatStatsReport, getStatsPath, loadStats, resetStats } from '../lib/stats.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -18,9 +28,13 @@ const INSTALL_DIRS = ['bin', 'hooks', 'lib', 'rules', 'skills'];
 
 const ALLOWED_FLAGS = new Map([
   ['autopsy', new Set(['--days', '--all', '--verbose', '-v', '--json'])],
-  ['audit', new Set(['--cwd', '--json'])],
-  ['status', new Set([])],
-  ['config', new Set(['--init'])],
+  ['audit', new Set(['--cwd', '--days', '--json'])],
+  ['compare', new Set(['--days', '--since', '--json'])],
+  ['doctor', new Set(['--fix', '--yes', '--cwd', '--days', '--json'])],
+  ['stats', new Set(['--json', '--reset'])],
+  ['mode', new Set(['--workspace'])],
+  ['status', new Set(['--cwd'])],
+  ['config', new Set(['--init', '--cwd'])],
   ['install', new Set([])],
   ['uninstall', new Set([])],
   ['help', new Set([])],
@@ -35,6 +49,19 @@ export function parseFlags(subcommand, args) {
   const flags = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
+    if (subcommand === 'mode' && !a.startsWith('-')) {
+      if (flags.profile) {
+        throw new Error(`Unexpected extra argument "${a}" for \`agy-guard mode\`.`);
+      }
+      if (!Object.prototype.hasOwnProperty.call(CONFIG_PROFILES, a)) {
+        throw new Error(
+          `Unknown profile "${a}". Expected one of: ${Object.keys(CONFIG_PROFILES).join(', ')}.`
+        );
+      }
+      flags.profile = a;
+      continue;
+    }
+
     if (!allowed.has(a)) {
       throw new Error(`Unknown or unsupported flag "${a}" for \`agy-guard ${subcommand}\`.`);
     }
@@ -43,6 +70,10 @@ export function parseFlags(subcommand, args) {
     else if (a === '--verbose' || a === '-v') flags.verbose = true;
     else if (a === '--all') flags.all = true;
     else if (a === '--init') flags.init = true;
+    else if (a === '--reset') flags.reset = true;
+    else if (a === '--workspace') flags.workspace = true;
+    else if (a === '--fix') flags.fix = true;
+    else if (a === '--yes') flags.yes = true;
     else if (a === '--days') {
       const next = args[i + 1];
       if (!next || next.startsWith('-')) {
@@ -52,7 +83,20 @@ export function parseFlags(subcommand, args) {
       if (!Number.isFinite(n) || n < 0) {
         throw new Error(`Invalid \`--days\` value "${next}". Expected a non-negative number.`);
       }
+      if (subcommand === 'compare' && n < 1) {
+        throw new Error('Flag `--days` for `agy-guard compare` must be >= 1.');
+      }
       flags.days = n;
+      i += 1;
+    } else if (a === '--since') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Flag `--since` requires a date/timestamp (e.g. 2026-11-25).');
+      }
+      if (!Number.isFinite(Date.parse(next))) {
+        throw new Error(`Invalid \`--since\` date/timestamp "${next}". Use ISO format like 2026-11-25.`);
+      }
+      flags.since = next;
       i += 1;
     } else if (a === '--cwd') {
       const next = args[i + 1];
@@ -75,14 +119,31 @@ Usage:
       overhead, repeated read requests, and heaviest sessions (anonymized by default).
       Use --days 0 or --all to scan all available history.
 
-  agy-guard audit [--cwd <dir>] [--json]
+  agy-guard compare [--days N] [--since YYYY-MM-DD] [--json]
+      Compare N-day transcript metrics before vs. after plugin install (or --since):
+      avg context, same-model & swap cache hit, uncached/swap, ping-pong, and duplicate reads.
+
+  agy-guard audit [--cwd <dir>] [--days N] [--json]
       Inspect cold-start context bloat: duplicate global GEMINI.md rules, configured vs.
-      cached MCP tool schemas, and top skill-description token sources.
+      cached MCP tool schemas, 30-day unused active MCP servers, and top skill sources.
 
-  agy-guard status
-      Show installation status, Antigravity config enabled state, active config, and tmp caches.
+  agy-guard doctor [--fix] [--yes] [--cwd <dir>] [--days N] [--json]
+      Run read-only config/MCP diagnostics with an action list. With --fix, safely archives
+      duplicate legacy ~/.gemini/GEMINI.md (.bak.<ts>) and repairs invalid global config.
 
-  agy-guard config [--init]
+  agy-guard stats [--json] [--reset]
+      Show anonymous runtime hook counters (blocked/observed duplicate reads, alerts,
+      telemetry gaps, and estimated avoided read tokens).
+
+  agy-guard mode [observe|balanced|saver|performance] [--workspace]
+      Show active profile or switch global ~/.gemini/config/agy-guard.json
+      (or ./.agy-guard.json with --workspace) to a preset profile.
+
+  agy-guard status [--cwd <dir>]
+      Show installation status, Antigravity config enabled state, active profile,
+      workspace override, and tmp caches.
+
+  agy-guard config [--init] [--cwd <dir>]
       Print effective configuration, or write defaults to ~/.gemini/config/agy-guard.json.
 
   agy-guard install
@@ -121,9 +182,17 @@ function getAntigravityPluginEnabledState(homeDir = os.homedir()) {
   }
 }
 
-function cmdStatus() {
-  const cfgPath = getUserConfigPath();
-  const cfg = loadConfig(cfgPath);
+function emitConfigWarnings(warnings) {
+  for (const w of warnings) {
+    console.error(`[agy-guard config warning] ${w}`);
+  }
+}
+
+function cmdStatus(flags) {
+  const cwd = flags.cwd || process.cwd();
+  const diag = loadConfigWithDiagnostics({ cwd });
+  emitConfigWarnings(diag.warnings);
+  const cfg = diag.config;
   const installedDir = getInstalledPluginDir();
   const installed = fs.existsSync(path.join(installedDir, 'plugin.json'));
   const agyState = installed ? getAntigravityPluginEnabledState() : 'not installed';
@@ -140,10 +209,14 @@ function cmdStatus() {
   console.log(`Plugin on disk   : ${installed ? `YES (${installedDir})` : 'NO (run `agy-guard install`)'}`);
   console.log(`Antigravity state: ${agyState}`);
   console.log(`Guard config     : ${cfg.enabled ? 'ENABLED' : 'DISABLED'}`);
-  console.log(`User config file : ${fs.existsSync(cfgPath) ? cfgPath : `${cfgPath} (using defaults)`}`);
+  console.log(`Active profile   : ${cfg.mode} (observeOnly=${cfg.observeOnly})`);
+  console.log(
+    `User config file : ${diag.userConfigExists ? diag.userConfigPath : `${diag.userConfigPath} (using defaults)`}`
+  );
+  console.log(`Workspace config : ${diag.workspaceConfigPath || 'none (override via .agy-guard.json)'}`);
   console.log(`Session caches   : ${stateFiles} file(s) in ${stateDir}`);
   console.log(
-    `Thresholds       : ctxWarn=${cfg.contextWarnTokens}, swapWarn=${cfg.swapWarnUncachedTokens}, dupReadWindow=${cfg.duplicateReadWindowTurns}t, cmdOverwrite=${cfg.commandOverwrite}, loopWarn=${cfg.loopWarnThreshold}x, hardLoop=${cfg.hardLoopLimit || 'off'}`
+    `Thresholds       : ctxWarn=${cfg.contextWarnTokens}, sessionBudget=${cfg.sessionWarnUncachedTokens || 'off'}, swapWarn=${cfg.swapWarnUncachedTokens}, dupReadWindow=${cfg.duplicateReadWindowTurns}t, cmdOverwrite=${cfg.commandOverwrite}, loopWarn=${cfg.loopWarnThreshold}x, hardLoop=${cfg.hardLoopLimit || 'off'}`
   );
 }
 
@@ -159,7 +232,138 @@ function cmdConfig(flags) {
     console.log(`Wrote default configuration to ${cfgPath}`);
     return;
   }
-  console.log(JSON.stringify(loadConfig(cfgPath), null, 2));
+  const diag = loadConfigWithDiagnostics({ configPath: cfgPath, cwd: flags.cwd || process.cwd() });
+  emitConfigWarnings(diag.warnings);
+  console.log(JSON.stringify(diag.config, null, 2));
+}
+
+function cmdStats(flags) {
+  const statsPath = getStatsPath();
+  if (flags.reset) {
+    const ok = resetStats(statsPath);
+    if (!ok) {
+      console.error('Error: failed to reset stats file (lock contention or permission error).');
+      process.exitCode = 1;
+      return;
+    }
+    if (flags.json) console.log(JSON.stringify({ reset: true, path: statsPath }, null, 2));
+    else console.log(`Reset anonymous hook counters at ${statsPath}.`);
+    return;
+  }
+
+  const stats = loadStats(statsPath);
+  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  emitConfigWarnings(diag.warnings);
+  if (flags.json) {
+    console.log(JSON.stringify({ stats, mode: diag.config.mode, observeOnly: diag.config.observeOnly }, null, 2));
+  } else {
+    console.log(
+      formatStatsReport(stats, {
+        config: diag.config,
+        workspaceConfigPath: diag.workspaceConfigPath,
+      })
+    );
+  }
+}
+
+function cmdMode(flags) {
+  const cwd = process.cwd();
+  if (!flags.profile) {
+    const diag = loadConfigWithDiagnostics({ cwd });
+    emitConfigWarnings(diag.warnings);
+    console.log(`Active mode      : ${diag.config.mode} (observeOnly=${diag.config.observeOnly})`);
+    if (diag.workspaceConfigPath) {
+      console.log(`Workspace config : ${diag.workspaceConfigPath}`);
+    }
+    console.log('\nAvailable profiles:');
+    for (const [name, p] of Object.entries(CONFIG_PROFILES)) {
+      const marker = diag.config.mode === name ? '*' : ' ';
+      console.log(
+        `  ${marker} ${name.padEnd(12)} observeOnly=${String(p.observeOnly).padEnd(5)} ctxWarn=${String(p.contextWarnTokens).padEnd(7)} sessionBudget=${String(p.sessionWarnUncachedTokens).padEnd(7)} cmdOverwrite=${String(p.commandOverwrite).padEnd(5)} swarmAsk>=${p.swarmAskMinWorkers} hardLoop=${p.hardLoopLimit || 'off'}`
+      );
+    }
+    console.log('\nSwitch with: `agy-guard mode <profile>` (add `--workspace` for ./.agy-guard.json)');
+    return;
+  }
+
+  const targetPath = flags.workspace ? path.join(cwd, '.agy-guard.json') : getUserConfigPath();
+  const { config } = applyConfigProfile(flags.profile, { targetPath });
+  console.log(`Applied profile "${flags.profile}" to ${targetPath}`);
+  console.log(
+    `Effective profile: mode=${config.mode}, observeOnly=${config.observeOnly}, ctxWarn=${config.contextWarnTokens}, sessionBudget=${config.sessionWarnUncachedTokens}, cmdOverwrite=${config.commandOverwrite}, swarmAsk>=${config.swarmAskMinWorkers}, hardLoop=${config.hardLoopLimit || 'off'}`
+  );
+}
+
+function cmdCompare(flags) {
+  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  emitConfigWarnings(diag.warnings);
+  const result = runCompare({
+    days: flags.days ?? 7,
+    since: flags.since || null,
+    config: diag.config,
+  });
+  if (flags.json) console.log(JSON.stringify(result, null, 2));
+  else console.log(formatCompareReport(result));
+}
+
+async function cmdDoctor(flags) {
+  const cwd = flags.cwd || process.cwd();
+  const usageDays = flags.days ?? 30;
+  const checkReport = runDoctor({ cwd, usageDays, fix: false });
+
+  if (!flags.fix || checkReport.fixableCount === 0) {
+    if (flags.json) console.log(JSON.stringify(checkReport, null, 2));
+    else console.log(formatDoctorReport(checkReport));
+    return;
+  }
+
+  if (!flags.yes) {
+    if (!process.stdin.isTTY || flags.json) {
+      if (flags.json) {
+        console.log(
+          JSON.stringify(
+            {
+              ...checkReport,
+              aborted: true,
+              reason: 'Pass --yes to apply fixes non-interactively.',
+            },
+            null,
+            2
+          )
+        );
+      } else {
+        console.log(formatDoctorReport(checkReport));
+        console.error(
+          '\nRefused to modify files non-interactively without `--yes`. Re-run with `agy-guard doctor --fix --yes`.'
+        );
+      }
+      process.exitCode = 1;
+      return;
+    }
+
+    console.log(formatDoctorReport(checkReport));
+    console.log('');
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    let answer = '';
+    try {
+      answer = await rl.question(
+        `Apply ${checkReport.fixableCount} safe, reversible fix(es) with backups? [y/N] `
+      );
+    } finally {
+      rl.close();
+    }
+    if (!/^y(es)?$/i.test(answer.trim())) {
+      console.log('Aborted; no files were modified.');
+      return;
+    }
+  }
+
+  const appliedReport = runDoctor({ cwd, usageDays, fix: true });
+  if (flags.json) console.log(JSON.stringify(appliedReport, null, 2));
+  else console.log(formatDoctorReport(appliedReport));
+  if (appliedReport.fixErrors.length > 0) {
+    process.exitCode = 1;
+  }
 }
 
 function syncStageIntoExisting(stageDir, dst) {
@@ -254,7 +458,7 @@ function cmdUninstall() {
   console.log('Note: user config (~/.gemini/config/agy-guard.json), if created, was preserved.');
 }
 
-function main() {
+async function main() {
   const [sub = 'help', ...rest] = process.argv.slice(2);
   if (sub === '--help' || sub === '-h') {
     printHelp();
@@ -271,25 +475,51 @@ function main() {
   }
 
   if (sub === 'autopsy') {
+    const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+    emitConfigWarnings(diag.warnings);
     const report = runAutopsy({
       days: flags.days ?? 7,
       all: Boolean(flags.all || flags.days === 0),
       verbose: Boolean(flags.verbose),
+      config: diag.config,
     });
     if (flags.json) console.log(JSON.stringify(report, null, 2));
     else console.log(formatAutopsyReport(report));
     return;
   }
 
+  if (sub === 'compare') {
+    cmdCompare(flags);
+    return;
+  }
+
   if (sub === 'audit') {
-    const report = runAudit({ cwd: flags.cwd || process.cwd() });
+    const report = runAudit({
+      cwd: flags.cwd || process.cwd(),
+      usageDays: flags.days ?? 30,
+    });
     if (flags.json) console.log(JSON.stringify(report, null, 2));
     else console.log(formatAuditReport(report));
     return;
   }
 
+  if (sub === 'doctor') {
+    await cmdDoctor(flags);
+    return;
+  }
+
+  if (sub === 'stats') {
+    cmdStats(flags);
+    return;
+  }
+
+  if (sub === 'mode') {
+    cmdMode(flags);
+    return;
+  }
+
   if (sub === 'status') {
-    cmdStatus();
+    cmdStatus(flags);
     return;
   }
 

@@ -29,17 +29,21 @@ Measured across 107 real Antigravity sessions (4,023 modern turns with per-turn 
 1. **Read-Only First: `agy-guard autopsy`**
    - Scans local Antigravity `transcript.jsonl` files (`antigravity`, `antigravity-cli`, `antigravity-ide`).
    - Filters `--days N` at both file and event-timestamp level (`--days 0` or `--all` for full history).
-   - Separates **raw uncached input tokens** from **estimated weighted quota impact** and highlights **frontier-return swaps**.
+   - Separates **raw uncached input tokens** from **estimated weighted quota impact**, invalidates pre-edit reads when files are modified, and flags **telemetry gaps** (oversized `> 4 MB` lines or delta skips).
    - **Privacy-safe by default:** Anonymizes session IDs (`session-#1`) and workspace names (`project-#1`) for safe screenshot/text sharing (pass `--verbose` for local IDs/names).
-2. **Cold-Start Auditor: `agy-guard audit`**
-   - Detects duplicated legacy (`~/.gemini/GEMINI.md`) vs. current (`~/.gemini/config/GEMINI.md`) global rules (`>= 40%` line overlap).
-   - Distinguishes configured/active MCP schemas (global, workspace `.agents/mcp_config.json`, enabled plugins) from cached/inactive schema directories on disk.
-   - Ranks the **top 5 plugin/user skill-description token sources** so you know exactly which plugins inflate `<skills>`.
-3. **Zero-Dependency Live Hooks (`hooks.json`)**
-   - **`PreInvocation` (`metadata.user_markdown`):** Uses Antigravity's official `systemMessage: ""` + `metadata.user_markdown` contract to surface inline notices when context crosses 100K/150K/200K, when a heavy model swap fires, or when an unprogressed error loop repeats.
-   - **`PreToolUse` + `PostToolUse` Duplicate Read Guard:** Tracks only **confirmed-successful** reads (including `ByteOffset`, `StartLine..EndLine`, `mtime`, `size`, and `payload.cwd` path resolution), automatically resets on `CHECKPOINT`/implicit compaction and after 12 turns, and includes an **automatic retry escape hatch** so the model never resorts to `cat` workarounds.
-   - **`PreToolUse` Narrow Read-Only Command Allowlist (`overwrite`):** Adds `--stat` / `-n 20 --oneline` only to bare `git diff`, `git log`, and `git show <ref>` calls with zero pipes/redirects (never appends `| head` or breaks exit codes; disable anytime via `"commandOverwrite": false`).
-   - **`PreToolUse` Swarm Gate:** Uses `decision: "ask"` (respecting Antigravity's permission cache) before spawning `>= 2` parallel `/swarm` workers.
+2. **Before/After Comparison: `agy-guard compare`**
+   - Compares N-day windows before vs. after plugin install (or `--since YYYY-MM-DD`) in a side-by-side table: average active context, same-model & swap cache hit %, uncached/swap, ping-pong rate, and repeated reads (anonymized).
+3. **Cold-Start & Dead-MCP Auditor: `agy-guard audit` & `agy-guard doctor`**
+   - `audit` detects duplicated legacy (`~/.gemini/GEMINI.md`) vs. current (`~/.gemini/config/GEMINI.md`) global rules (`>= 40%` line overlap), distinguishes active vs. cached MCP schemas, scans 30 days of transcripts to flag **0-call unused active MCP servers**, and ranks top 5 `<skills>` token sources.
+   - `doctor` turns audit + config diagnostics into an actionable checklist. Read-only by default; with `--fix --yes`, safely archives duplicate legacy `~/.gemini/GEMINI.md` to `.bak.<timestamp>` and backs up/repairs invalid `agy-guard.json` (never touches MCP configs).
+4. **Anonymous Guard Telemetry: `agy-guard stats` & `observeOnly` Mode**
+   - Enable `"observeOnly": true` (or run `agy-guard mode observe`) to log what *would* trigger (duplicate reads, swarm gates, loop stops, alerts) without blocking or modifying any tool call.
+   - Run `agy-guard stats` to inspect anonymous lifecycle counters, estimated avoided read tokens, and transcript telemetry gaps (`--reset` to clear).
+5. **Zero-Dependency Live Hooks (`hooks.json`)**
+   - **`PreInvocation` (`metadata.user_markdown`):** Uses Antigravity's official `systemMessage: ""` + `metadata.user_markdown` contract to surface inline notices when context crosses thresholds, when cumulative session uncached tokens cross `sessionWarnUncachedTokens` (default 500K, persists across compactions), when a heavy model swap fires, or when an unprogressed error loop repeats.
+   - **`PreToolUse` + `PostToolUse` Duplicate Read Guard:** Tracks only **confirmed-successful** reads (including `ByteOffset`, `StartLine..EndLine`, `mtime`, `size`, and `payload.cwd` path resolution), never falsely blocks continuation slices after truncated (`> 46 KB` / `> 800` lines) unbounded reads, automatically resets on `CHECKPOINT`/implicit compaction and after 12 turns, and includes an **automatic retry escape hatch**.
+   - **`PreToolUse` Narrow Read-Only Command Allowlist (`overwrite`, opt-in):** Disabled by default (`"commandOverwrite": false`); enable manually or via `saver` mode to add `--stat` / `-n 20 --oneline` only to bare `git diff`, `git log`, and `git show <ref>` calls with zero pipes/redirects.
+   - **`PreToolUse` Swarm Gate:** Uses `decision: "ask"` before spawning `>= 2` parallel `/swarm` workers (configurable per profile).
    - **`PostToolUse` Progress-Aware Loop Tracker:** Resets error streaks on file edits, passing commands, and new user prompts—never interrupting normal TDD cycles.
 
 ---
@@ -60,12 +64,21 @@ node ./bin/agy-guard.mjs autopsy --all
 
 # Inspect cold-start rule, MCP & top skill-source bloat
 node ./bin/agy-guard.mjs audit
+
+# Read-only actionable diagnostics (or `--fix --yes` to archive duplicate legacy rule with backup)
+node ./bin/agy-guard.mjs doctor
+
+# Compare 7 days before vs. after install (or pass `--since YYYY-MM-DD`)
+node ./bin/agy-guard.mjs compare --days 7
 ```
 
 ### 2. Install as a Native Antigravity Plugin
 
 ```bash
-# Curated staged install into ~/.gemini/config/plugins/antigravity-quota-guard/
+# Option A: Install directly via Antigravity CLI
+agy plugin install https://github.com/Yaraill/antigravity-quota-guard
+
+# Option B: Curated staged install from a local clone
 node ./bin/agy-guard.mjs install
 
 # Check install & Antigravity enabled status
@@ -77,13 +90,26 @@ node ./bin/agy-guard.mjs uninstall
 
 Restart Antigravity (or reload plugins) to activate hooks, the ultra-lean `rules/AGENTS.md` (< 450 tokens), and the `quota-autopsy` / `quota-diet` skills.
 
-### 3. Customize Thresholds & Relative Tier Weights
+### 3. Profiles, Thresholds & Workspace Overrides (`.agy-guard.json`)
 
 ```bash
+# Switch preset profile globally (~/.gemini/config/agy-guard.json)
+node ./bin/agy-guard.mjs mode observe       # dry-run counters only (never blocks)
+node ./bin/agy-guard.mjs mode balanced      # default safe warnings + duplicate read guard
+node ./bin/agy-guard.mjs mode saver         # tighter thresholds + opt-in commandOverwrite + hardLoop=5
+node ./bin/agy-guard.mjs mode performance   # 200K ctx warning + swarmAsk>=4
+
+# Or write a project-specific override in the current repo (.agy-guard.json)
+node ./bin/agy-guard.mjs mode saver --workspace
+
+# Inspect anonymous guard counters & estimated avoided read tokens
+node ./bin/agy-guard.mjs stats
+
+# Or generate default global config for manual tuning
 node ./bin/agy-guard.mjs config --init
 ```
 
-Edits live in `~/.gemini/config/agy-guard.json` (e.g., set `"commandOverwrite": false` to disable bare `git diff`/`git log` flag rewriting, or `"hardLoopLimit": 5` to opt into automatic loop termination).
+Global settings live in `~/.gemini/config/agy-guard.json`; project-level `.agy-guard.json` files (discovered upward from `cwd` to repo root) override them cleanly. Invalid numeric bounds automatically emit a warning and fall back to safe defaults.
 
 ---
 
@@ -112,6 +138,10 @@ npm test
 # or
 node --test
 ```
+
+## Companion UI
+
+- **Companion UI:** [`agy-studio`](https://github.com/Yaraill/agy-studio) — pixel office & multi-agent live monitor side pane for Antigravity.
 
 ## License
 
