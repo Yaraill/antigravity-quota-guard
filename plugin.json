@@ -1,7 +1,7 @@
 {
   "name": "antigravity-quota-guard",
   "description": "Local-first quota autopsy, cold-start config auditor, and zero-dependency lifecycle hooks to curb Google Antigravity Orchestrator cache-miss burn.",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "author": {
     "name": "Yaraill",
     "url": "https://github.com/Yaraill"

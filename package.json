@@ -1,13 +1,13 @@
 {
   "name": "antigravity-quota-guard",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Local-first quota autopsy, cold-start config auditor, and zero-dependency lifecycle hooks for Google Antigravity Orchestrator.",
   "type": "module",
   "license": "MIT",
   "homepage": "https://github.com/Yaraill/antigravity-quota-guard#readme",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Yaraill/antigravity-quota-guard.git"
+    "url": "git+https://github.com/Yaraill/antigravity-quota-guard.git"
   },
   "bugs": {
     "url": "https://github.com/Yaraill/antigravity-quota-guard/issues"
@@ -16,7 +16,8 @@
     "node": ">=20.0.0"
   },
   "bin": {
-    "agy-guard": "./bin/agy-guard.mjs"
+    "agy-guard": "bin/agy-guard.mjs",
+    "antigravity-quota-guard": "bin/agy-guard.mjs"
   },
   "scripts": {
     "test": "node --test",

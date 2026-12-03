@@ -53,6 +53,17 @@ Measured across 107 real Antigravity sessions (4,023 modern turns with per-turn 
 ### 1. Run Read-Only Diagnosis First (Zero Changes to Antigravity)
 
 ```bash
+# Instant read-only run via npx (no clone or install required)
+npx antigravity-quota-guard autopsy --days 7
+npx antigravity-quota-guard audit
+
+# Or install the CLI globally (`agy-guard`)
+npm i -g antigravity-quota-guard
+```
+
+Or run directly from a local clone:
+
+```bash
 git clone https://github.com/Yaraill/antigravity-quota-guard.git
 cd antigravity-quota-guard
 
