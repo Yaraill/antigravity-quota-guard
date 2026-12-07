@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import { isFrontierReturn, shortModelName } from '../lib/pricing.mjs';
+import { classifyModelTransition, shortModelName } from '../lib/pricing.mjs';
 
 function fmtK(tokens) {
   if (tokens >= 1_000_000) return `${(tokens / 1_000_000).toFixed(2)}M`;
@@ -131,21 +131,31 @@ export function handlePreInvocation(payload, state, config, statsDelta = null) {
       } else {
         const fromShort = shortModelName(swap.fromModel);
         const toShort = shortModelName(swap.toModel);
-        const frontierTag = isFrontierReturn(
+        const kind = classifyModelTransition(
           swap.fromModel,
           swap.toModel,
           config.modelTierWeights
-        )
-          ? ' *(frontier return - higher tier impact)*'
-          : '';
-
-        injectSteps.push(
-          makeUserOnlyNotice(
-            `> **[agy-guard]** Model swap **${fromShort} -> ${toShort}** burned **${fmtK(swap.uncachedInput)} uncached** ` +
-              `(${swap.cacheHitPct.toFixed(0)}% cache hit)${frontierTag}. ` +
-              `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`
-          )
         );
+
+        let swapNotice;
+        if (kind === 'thinking-tier-shift') {
+          swapNotice =
+            `> **[agy-guard]** Thinking-tier shift (**${fromShort} -> ${toShort}**) burned **${fmtK(swap.uncachedInput)} uncached** ` +
+            `(${swap.cacheHitPct.toFixed(0)}% cache hit) *(same family, thinking/effort change)*. ` +
+            `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`;
+        } else if (kind === 'frontier-return') {
+          swapNotice =
+            `> **[agy-guard]** Model swap **${fromShort} -> ${toShort}** burned **${fmtK(swap.uncachedInput)} uncached** ` +
+            `(${swap.cacheHitPct.toFixed(0)}% cache hit) *(frontier return - higher tier impact)*. ` +
+            `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`;
+        } else {
+          swapNotice =
+            `> **[agy-guard]** Delegation swap (**${fromShort} -> ${toShort}**) burned **${fmtK(swap.uncachedInput)} uncached** ` +
+            `(${swap.cacheHitPct.toFixed(0)}% cache hit). ` +
+            `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`;
+        }
+
+        injectSteps.push(makeUserOnlyNotice(swapNotice));
       }
     }
   }

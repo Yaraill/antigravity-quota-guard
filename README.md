@@ -26,21 +26,25 @@ Measured across 107 real Antigravity sessions (4,023 modern turns with per-turn 
 
 **Honest engineering boundary:** Antigravity hooks cannot directly override server-side Orchestrator model routing. Instead, `agy-guard` gives you hard telemetry and controls the multipliers you *can* fix:
 
-1. **Read-Only First: `agy-guard autopsy`**
+1. **Read-Only First: `agy-guard autopsy` & `agy-guard burn`**
    - Scans local Antigravity `transcript.jsonl` files (`antigravity`, `antigravity-cli`, `antigravity-ide`).
-   - Filters `--days N` at both file and event-timestamp level (`--days 0` or `--all` for full history).
-   - Separates **raw uncached input tokens** from **estimated weighted quota impact**, invalidates pre-edit reads when files are modified, and flags **telemetry gaps** (oversized `> 4 MB` lines or delta skips).
+   - Separates transitions into **thinking-tier shift** (same family, effort change like `neon-medium -> neon-high`), **frontier return** (lower to higher cost family), and **delegation** (higher to lower family).
+   - Computes **single-model (`<= 1 swap`) vs. multi-swap (`>= 2 swaps`)** session stats and an **empirical idle-gap KV cache TTL** table (`<2m` to `60m+`, compactions excluded — observed from your logs, not an official Google TTL).
+   - Tracks a rolling **5-hour burn-rate** (`agy-guard burn [--hours 5]`) for sessions, turns, raw uncached/hr, and relative weighted tier score/hr.
    - **Privacy-safe by default:** Anonymizes session IDs (`session-#1`) and workspace names (`project-#1`) for safe screenshot/text sharing (pass `--verbose` for local IDs/names).
-2. **Before/After Comparison: `agy-guard compare`**
-   - Compares N-day windows before vs. after plugin install (or `--since YYYY-MM-DD`) in a side-by-side table: average active context, same-model & swap cache hit %, uncached/swap, ping-pong rate, and repeated reads (anonymized).
-3. **Cold-Start & Dead-MCP Auditor: `agy-guard audit` & `agy-guard doctor`**
+2. **Zero-Token Session Handoff: `agy-guard handoff`**
+   - Extracts a compact (`<= 35` lines) paste-ready Markdown handoff directly from `transcript.jsonl` with **0 LLM tokens spent**: modified files, recent test/build command results, active context size, and secret-redacted (`[REDACTED]`) latest request.
+   - Run `npx antigravity-quota-guard handoff` (or `--session <id> --out handoff.md`) before `/compact` or starting a clean thread.
+3. **Before/After Comparison: `agy-guard compare`**
+   - Compares N-day windows before vs. after plugin install (or `--since YYYY-MM-DD`) in a side-by-side table, including the 3-way swap breakdown.
+4. **Cold-Start & Dead-MCP Auditor: `agy-guard audit` & `agy-guard doctor`**
    - `audit` detects duplicated legacy (`~/.gemini/GEMINI.md`) vs. current (`~/.gemini/config/GEMINI.md`) global rules (`>= 40%` line overlap), distinguishes active vs. cached MCP schemas, scans 30 days of transcripts to flag **0-call unused active MCP servers**, and ranks top 5 `<skills>` token sources.
    - `doctor` turns audit + config diagnostics into an actionable checklist. Read-only by default; with `--fix --yes`, safely archives duplicate legacy `~/.gemini/GEMINI.md` to `.bak.<timestamp>` and backs up/repairs invalid `agy-guard.json` (never touches MCP configs).
-4. **Anonymous Guard Telemetry: `agy-guard stats` & `observeOnly` Mode**
+5. **Anonymous Guard Telemetry: `agy-guard stats` & `observeOnly` Mode**
    - Enable `"observeOnly": true` (or run `agy-guard mode observe`) to log what *would* trigger (duplicate reads, swarm gates, loop stops, alerts) without blocking or modifying any tool call.
    - Run `agy-guard stats` to inspect anonymous lifecycle counters, estimated avoided read tokens, and transcript telemetry gaps (`--reset` to clear).
-5. **Zero-Dependency Live Hooks (`hooks.json`)**
-   - **`PreInvocation` (`metadata.user_markdown`):** Uses Antigravity's official `systemMessage: ""` + `metadata.user_markdown` contract to surface inline notices when context crosses thresholds, when cumulative session uncached tokens cross `sessionWarnUncachedTokens` (default 500K, persists across compactions), when a heavy model swap fires, or when an unprogressed error loop repeats.
+6. **Zero-Dependency Live Hooks (`hooks.json`)**
+   - **`PreInvocation` (`metadata.user_markdown`):** Uses Antigravity's official `systemMessage: ""` + `metadata.user_markdown` contract to surface inline notices when context crosses thresholds, when cumulative session uncached tokens cross `sessionWarnUncachedTokens` (default 500K, persists across compactions), when a heavy model swap fires (labeling thinking-tier shift vs frontier return vs delegation), or when an unprogressed error loop repeats.
    - **`PreToolUse` + `PostToolUse` Duplicate Read Guard:** Tracks only **confirmed-successful** reads (including `ByteOffset`, `StartLine..EndLine`, `mtime`, `size`, and `payload.cwd` path resolution), never falsely blocks continuation slices after truncated (`> 46 KB` / `> 800` lines) unbounded reads, automatically resets on `CHECKPOINT`/implicit compaction and after 12 turns, and includes an **automatic retry escape hatch**.
    - **`PreToolUse` Narrow Read-Only Command Allowlist (`overwrite`, opt-in):** Disabled by default (`"commandOverwrite": false`); enable manually or via `saver` mode to add `--stat` / `-n 20 --oneline` only to bare `git diff`, `git log`, and `git show <ref>` calls with zero pipes/redirects.
    - **`PreToolUse` Swarm Gate:** Uses `decision: "ask"` before spawning `>= 2` parallel `/swarm` workers (configurable per profile).
@@ -56,6 +60,8 @@ Measured across 107 real Antigravity sessions (4,023 modern turns with per-turn 
 # Instant read-only run via npx (no clone or install required)
 npx antigravity-quota-guard autopsy --days 7
 npx antigravity-quota-guard audit
+npx antigravity-quota-guard burn
+npx antigravity-quota-guard handoff
 
 # Or install the CLI globally (`agy-guard`)
 npm i -g antigravity-quota-guard

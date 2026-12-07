@@ -5,7 +5,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { formatAuditReport, runAudit } from '../lib/audit.mjs';
-import { formatAutopsyReport, runAutopsy } from '../lib/autopsy.mjs';
+import { formatAutopsyReport, formatBurnReport, runAutopsy, runBurn } from '../lib/autopsy.mjs';
 import { formatCompareReport, runCompare } from '../lib/compare.mjs';
 import {
   applyConfigProfile,
@@ -15,6 +15,7 @@ import {
   loadConfigWithDiagnostics,
 } from '../lib/config.mjs';
 import { formatDoctorReport, runDoctor } from '../lib/doctor.mjs';
+import { runHandoff } from '../lib/handoff.mjs';
 import { getStateDir } from '../lib/state.mjs';
 import { formatStatsReport, getStatsPath, loadStats, resetStats } from '../lib/stats.mjs';
 
@@ -28,6 +29,8 @@ const INSTALL_DIRS = ['bin', 'hooks', 'lib', 'rules', 'skills'];
 
 const ALLOWED_FLAGS = new Map([
   ['autopsy', new Set(['--days', '--all', '--verbose', '-v', '--json'])],
+  ['burn', new Set(['--hours', '--json'])],
+  ['handoff', new Set(['--session', '--out', '--json'])],
   ['audit', new Set(['--cwd', '--days', '--json'])],
   ['compare', new Set(['--days', '--since', '--json'])],
   ['doctor', new Set(['--fix', '--yes', '--cwd', '--days', '--json'])],
@@ -105,6 +108,31 @@ export function parseFlags(subcommand, args) {
       }
       flags.cwd = next;
       i += 1;
+    } else if (a === '--hours') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Flag `--hours` requires a positive number (e.g. 5).');
+      }
+      const n = Number(next);
+      if (!Number.isFinite(n) || n <= 0) {
+        throw new Error(`Invalid \`--hours\` value "${next}". Expected a positive number.`);
+      }
+      flags.hours = n;
+      i += 1;
+    } else if (a === '--session') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Flag `--session` requires a conversation ID prefix or transcript path.');
+      }
+      flags.session = next;
+      i += 1;
+    } else if (a === '--out') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Flag `--out` requires an output file path.');
+      }
+      flags.out = next;
+      i += 1;
     }
   }
   return flags;
@@ -115,9 +143,17 @@ function printHelp() {
 
 Usage:
   agy-guard autopsy [--days N] [--all] [--verbose] [--json]
-      Analyze local Antigravity transcripts for model-swap cache misses, ping-pong
-      overhead, repeated read requests, and heaviest sessions (anonymized by default).
-      Use --days 0 or --all to scan all available history.
+      Analyze local Antigravity transcripts for model-swap cache misses (thinking-tier
+      shift vs frontier return vs delegation), empirical idle-gap TTL, single vs multi-swap
+      sessions, 5h burn-rate, repeated read requests, and heaviest sessions.
+
+  agy-guard burn [--hours N] [--json]
+      Show rolling N-hour (default 5h) burn rate: sessions, turns, swaps, raw uncached
+      tokens/hour, and relative weighted tier score/hour.
+
+  agy-guard handoff [--session <id>] [--out <file>] [--json]
+      Extract a zero-token compact Markdown session handoff (modified files, recent checks,
+      secret-redacted last request, and context size) without spending model quota.
 
   agy-guard compare [--days N] [--since YYYY-MM-DD] [--json]
       Compare N-day transcript metrics before vs. after plugin install (or --since):
@@ -306,6 +342,35 @@ function cmdCompare(flags) {
   else console.log(formatCompareReport(result));
 }
 
+function cmdBurn(flags) {
+  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  emitConfigWarnings(diag.warnings);
+  const result = runBurn({
+    hours: flags.hours ?? 5,
+    config: diag.config,
+  });
+  if (flags.json) console.log(JSON.stringify(result, null, 2));
+  else console.log(formatBurnReport(result));
+}
+
+function cmdHandoff(flags) {
+  const res = runHandoff({
+    session: flags.session || null,
+    outFile: flags.out || null,
+  });
+  if (flags.json) {
+    console.log(JSON.stringify(res, null, 2));
+    return;
+  }
+  if (flags.out) {
+    console.log(
+      `Wrote zero-token session handoff (${res.lineCount} lines, session ${res.sessionId}) to:\n  ${res.outFile}`
+    );
+    return;
+  }
+  console.log(res.markdown);
+}
+
 async function cmdDoctor(flags) {
   const cwd = flags.cwd || process.cwd();
   const usageDays = flags.days ?? 30;
@@ -490,6 +555,16 @@ async function main() {
 
   if (sub === 'compare') {
     cmdCompare(flags);
+    return;
+  }
+
+  if (sub === 'burn') {
+    cmdBurn(flags);
+    return;
+  }
+
+  if (sub === 'handoff') {
+    cmdHandoff(flags);
     return;
   }
 
