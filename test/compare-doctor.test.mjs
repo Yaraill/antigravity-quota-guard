@@ -99,11 +99,13 @@ test('runCompare splits before/after windows accurately, formats side-by-side ta
 
     assert.equal(res.deltas.avgContextTokens, -150_000);
     assert.equal(res.deltas.duplicateReadPct, -50);
+    assert.equal(res.deltas.swapRawSharePct, -80);
     assert.equal(res.deltas.swapCacheHitPct, null, 'after had 0 swaps -> swap delta must be null (n/a)');
 
     const text = formatCompareReport(res);
     assert.match(text, /Before\s+After\s+Delta/);
     assert.match(text, /-50\.0 pp/);
+    assert.match(text, /Swap share of raw uncached\s+80\.0%\s+0\.0%\s+-80\.0 pp/);
     assert.ok(!text.includes('secret-proj'), 'compare report must stay privacy-safe');
     assert.ok(!text.includes('secret-before-1111'));
 
@@ -130,6 +132,24 @@ test('runCompare splits before/after windows accurately, formats side-by-side ta
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }
+});
+
+test('compare leaves swap share undefined when all input is cached despite a swap', (t) => {
+  const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-cmp-'));
+  t.after(() => fs.rmSync(tmpHome, { recursive: true, force: true }));
+  const filePath = path.join(tmpHome, 'transcript.jsonl');
+  const turn = { type: 'PLANNER_RESPONSE', cache_read_tokens: 100, model: 'gemini-4-neon-high' };
+  const records = [
+    { ...turn, created_at: '2026-11-18', model: 'gemini-4-hydrogen-high', input_tokens: 100 },
+    { ...turn, created_at: '2026-11-19', input_tokens: 100 },
+    { ...turn, created_at: '2026-11-20', model: 'gemini-4-hydrogen-high', input_tokens: 0 },
+  ];
+  fs.writeFileSync(filePath, records.map((r) => JSON.stringify(r)).join('\n') + '\n');
+
+  const res = runCompare({ homeDir: tmpHome, since: '2026-11-20', transcriptFiles: [{ filePath }] });
+  assert.equal(res.after.swapTurns, 1);
+  assert.equal(res.deltas.swapRawSharePct, null);
+  assert.match(formatCompareReport(res), /Swap share of raw uncached\s+50\.0%\s+n\/a\s+n\/a/);
 });
 
 test('runDoctor archives duplicate legacy GEMINI.md and repairs invalid global config safely with backups & rollback', () => {
