@@ -1,8 +1,10 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { hashCanonicalPath } from '../lib/paths.mjs';
 
 const READ_TOOLS = new Set(['read_file', 'view_file']);
+export const SEARCH_TOOLS = new Set(['grep_search', 'find_by_name']);
 
 // Reject any command containing pipes, redirections, chaining, subshells, or newlines.
 const SHELL_META_RE = /[|><;&`\r\n$()]/;
@@ -54,6 +56,37 @@ export function toLineBound(val, fallback) {
 export function toByteOffset(val) {
   const n = Number(val);
   return Number.isFinite(n) && n >= 0 ? Math.trunc(n) : 0;
+}
+
+/**
+ * Computes a privacy-safe SHA-256 hash for a grep_search / find_by_name call
+ * covering tool name, resolved search directory, query/pattern, and filter options.
+ */
+export function buildSearchHash(toolName, args, payloadCwd) {
+  const rawDir =
+    args.SearchPath ??
+    args.SearchDirectory ??
+    args.DirectoryPath ??
+    args.Path ??
+    args.path ??
+    payloadCwd ??
+    '';
+  const dirHash = rawDir ? hashCanonicalPath(String(rawDir), payloadCwd) : 'cwd';
+  const query = String(args.Query ?? args.Pattern ?? args.query ?? args.pattern ?? '').trim();
+  if (!query) return '';
+  const includes = Array.isArray(args.Includes)
+    ? [...args.Includes].map(String).sort().join(',')
+    : String(args.Includes ?? args.Extensions ?? '');
+  const flags = [
+    Boolean(args.IsRegex),
+    Boolean(args.CaseInsensitive),
+    Boolean(args.FixedStrings),
+    Boolean(args.MatchPerLine),
+    String(args.Type ?? ''),
+    String(args.MaxDepth ?? ''),
+  ].join('|');
+  const rawKey = `${toolName}|${dirHash}|${query}|${includes}|${flags}`;
+  return crypto.createHash('sha256').update(rawKey).digest('hex').slice(0, 24);
 }
 
 function addStat(statsDelta, key, amount = 1) {
@@ -161,6 +194,63 @@ export function handlePreToolUse(payload, state, config, statsDelta = null) {
           `[agy-guard] Duplicate read skipped: this exact file slice was already read ` +
           `${turnsAgo === 0 ? 'this turn' : `${turnsAgo} turn(s) ago`} and the file has not changed. ` +
           `Reuse the content already in context, or repeat the same read_file call once to override.`,
+      };
+    }
+
+    return { decision: 'allow' };
+  }
+
+  // 1b. Observe-First Duplicate Search Guard (grep_search / find_by_name)
+  //     - Matches only confirmed PostToolUse searches in the same epoch with no intervening file edits
+  //     - Defaults to observeOnly: true (measures duplicate searches without blocking)
+  //     - Opt-in blocking supports the same single-retry escape hatch
+  if (SEARCH_TOOLS.has(toolName) && config.searchGuard?.enabled) {
+    const searchHash = buildSearchHash(toolName, args, payloadCwd);
+    if (!searchHash) return { decision: 'allow' };
+
+    const turnNow = state.turnCount;
+    const windowTurns = config.searchGuard.windowTurns ?? 8;
+    state.recentSearches = (state.recentSearches || []).filter(
+      (s) =>
+        s.epoch === state.epoch &&
+        s.lastEditTurn === state.lastCodeEditTurn &&
+        turnNow - s.turn <= windowTurns
+    );
+
+    const matchingSearch = state.recentSearches.find((s) => s.searchHash === searchHash);
+    if (matchingSearch) {
+      const observeMode = Boolean(config.observeOnly || config.searchGuard.observeOnly);
+      if (observeMode) {
+        if (config.observeOnly) addStat(statsDelta, 'observeOnlyEvents', 1);
+        addStat(statsDelta, 'duplicateSearchesObserved', 1);
+        return { decision: 'allow' };
+      }
+
+      if (!state.deniedSearches || typeof state.deniedSearches !== 'object') {
+        state.deniedSearches = {};
+      }
+      const prevDenial = state.deniedSearches[searchHash];
+      const escapeActive =
+        prevDenial &&
+        prevDenial.epoch === state.epoch &&
+        turnNow - prevDenial.turn <= config.duplicateReadEscapeWindowTurns;
+
+      if (escapeActive) {
+        delete state.deniedSearches[searchHash];
+        matchingSearch.turn = turnNow;
+        addStat(statsDelta, 'duplicateSearchOverrides', 1);
+        return { decision: 'allow' };
+      }
+
+      state.deniedSearches[searchHash] = { turn: turnNow, epoch: state.epoch };
+      addStat(statsDelta, 'duplicateSearchesBlocked', 1);
+      const turnsAgo = Math.max(0, turnNow - matchingSearch.turn);
+      return {
+        decision: 'deny',
+        reason:
+          `[agy-guard] Duplicate ${toolName} skipped: this exact search ran ` +
+          `${turnsAgo === 0 ? 'this turn' : `${turnsAgo} turn(s) ago`} with no file edits since. ` +
+          `Reuse the prior search results, or repeat the same call once to override.`,
       };
     }
 

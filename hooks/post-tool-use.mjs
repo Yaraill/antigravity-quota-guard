@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { hashCanonicalPath } from '../lib/paths.mjs';
 import {
+  buildSearchHash,
   getFileStatsSafe,
   resolveToolFilePath,
+  SEARCH_TOOLS,
   toByteOffset,
   toLineBound,
 } from './pre-tool-use.mjs';
@@ -157,10 +159,41 @@ export function handlePostToolUse(payload, state, config) {
     return {};
   }
 
-  // 2. Successful file mutation = real progress -> invalidate cached reads & reset loop streak.
+  // 1b. Record confirmed-successful searches (hashed key only, no raw query text persisted).
+  if (SEARCH_TOOLS.has(toolName) && !errorText) {
+    const searchHash = buildSearchHash(toolName, args, payloadCwd);
+    if (searchHash) {
+      if (!Array.isArray(state.recentSearches)) state.recentSearches = [];
+      const existing = state.recentSearches.find(
+        (s) =>
+          s.epoch === state.epoch &&
+          s.searchHash === searchHash &&
+          s.lastEditTurn === state.lastCodeEditTurn
+      );
+      if (existing) {
+        existing.turn = state.turnCount;
+      } else {
+        state.recentSearches.push({
+          searchHash,
+          tool: toolName,
+          turn: state.turnCount,
+          epoch: state.epoch,
+          lastEditTurn: state.lastCodeEditTurn,
+        });
+        if (state.recentSearches.length > 40) {
+          state.recentSearches = state.recentSearches.slice(-40);
+        }
+      }
+    }
+    return {};
+  }
+
+  // 2. Successful file mutation = real progress -> invalidate cached reads/searches & reset loop streak.
   if (EDIT_TOOLS.has(toolName) && !errorText) {
     state.lastCodeEditTurn = state.turnCount;
     state.recentErrors = [];
+    state.recentSearches = [];
+    state.deniedSearches = {};
     state.lastLoopWarnedSig = '';
     state.lastLoopWarnedCount = 0;
 

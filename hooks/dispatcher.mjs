@@ -83,6 +83,7 @@ function main() {
       result = { decision: 'allow' };
       delete statsDelta.duplicateReadsBlocked;
       delete statsDelta.estSavedReadTokens;
+      delete statsDelta.duplicateSearchesBlocked;
     }
 
     // Best-effort anonymous counter persistence outside the session lock if desired, or right before releasing.

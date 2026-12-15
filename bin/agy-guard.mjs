@@ -5,7 +5,15 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createInterface } from 'node:readline/promises';
 import { formatAuditReport, runAudit } from '../lib/audit.mjs';
-import { formatAutopsyReport, formatBurnReport, runAutopsy, runBurn } from '../lib/autopsy.mjs';
+import {
+  formatAutopsyReport,
+  formatBurnReport,
+  formatUsageReport,
+  runAutopsy,
+  runBurn,
+  runUsage,
+} from '../lib/autopsy.mjs';
+import { formatBudgetReport, runBudgetStatus } from '../lib/budget.mjs';
 import { formatCompareReport, runCompare } from '../lib/compare.mjs';
 import {
   applyConfigProfile,
@@ -15,6 +23,7 @@ import {
   loadConfigWithDiagnostics,
 } from '../lib/config.mjs';
 import { formatDoctorReport, runDoctor } from '../lib/doctor.mjs';
+import { runExport } from '../lib/export.mjs';
 import { runHandoff } from '../lib/handoff.mjs';
 import { getStateDir } from '../lib/state.mjs';
 import { formatStatsReport, getStatsPath, loadStats, resetStats } from '../lib/stats.mjs';
@@ -29,6 +38,9 @@ const INSTALL_DIRS = ['bin', 'hooks', 'lib', 'rules', 'skills'];
 
 const ALLOWED_FLAGS = new Map([
   ['autopsy', new Set(['--days', '--all', '--verbose', '-v', '--json'])],
+  ['usage', new Set(['--project', '--days', '--all', '--verbose', '-v', '--json'])],
+  ['budget', new Set(['--json'])],
+  ['export', new Set(['--format', '--days', '--all', '--verbose', '-v', '--out'])],
   ['burn', new Set(['--hours', '--json'])],
   ['handoff', new Set(['--session', '--out', '--json'])],
   ['audit', new Set(['--cwd', '--days', '--json'])],
@@ -65,6 +77,17 @@ export function parseFlags(subcommand, args) {
       continue;
     }
 
+    if (subcommand === 'budget' && !a.startsWith('-')) {
+      if (flags.action) {
+        throw new Error(`Unexpected extra argument "${a}" for \`agy-guard budget\`.`);
+      }
+      if (a !== 'status') {
+        throw new Error(`Unknown budget subcommand "${a}". Expected: status.`);
+      }
+      flags.action = a;
+      continue;
+    }
+
     if (!allowed.has(a)) {
       throw new Error(`Unknown or unsupported flag "${a}" for \`agy-guard ${subcommand}\`.`);
     }
@@ -72,6 +95,7 @@ export function parseFlags(subcommand, args) {
     if (a === '--json') flags.json = true;
     else if (a === '--verbose' || a === '-v') flags.verbose = true;
     else if (a === '--all') flags.all = true;
+    else if (a === '--project') flags.project = true;
     else if (a === '--init') flags.init = true;
     else if (a === '--reset') flags.reset = true;
     else if (a === '--workspace') flags.workspace = true;
@@ -133,6 +157,17 @@ export function parseFlags(subcommand, args) {
       }
       flags.out = next;
       i += 1;
+    } else if (a === '--format') {
+      const next = args[i + 1];
+      if (!next || next.startsWith('-')) {
+        throw new Error('Flag `--format` requires one of: csv, json, md.');
+      }
+      const fmt = next.toLowerCase();
+      if (!['csv', 'json', 'md', 'markdown'].includes(fmt)) {
+        throw new Error(`Invalid \`--format\` value "${next}". Expected one of: csv, json, md.`);
+      }
+      flags.format = fmt;
+      i += 1;
     }
   }
   return flags;
@@ -144,8 +179,20 @@ function printHelp() {
 Usage:
   agy-guard autopsy [--days N] [--all] [--verbose] [--json]
       Analyze local Antigravity transcripts for model-swap cache misses (thinking-tier
-      shift vs frontier return vs delegation), empirical idle-gap TTL, single vs multi-swap
-      sessions, 5h burn-rate, repeated read requests, and heaviest sessions.
+      shift, frontier return, delegation, lateral/unknown), empirical idle-gap TTL,
+      single vs multi-swap sessions, 5h burn-rate, repeated reads, and heaviest sessions.
+
+  agy-guard usage [--project] [--days N] [--all] [--verbose] [--json]
+      Show token usage grouped by Git root (deduplicating worktrees) and heaviest
+      user-prompt tasks (anonymized by default; pass --verbose for local project names).
+
+  agy-guard budget [status] [--json]
+      Show rolling 1h/5h burn pace vs. opt-in local daily/weekly uncached token budgets
+      (clearly labeled as local token budget estimates, NOT official quota percentages).
+
+  agy-guard export [--format csv|json|md] [--days N] [--all] [--verbose] [--out <file>]
+      Export anonymized session & project metrics to CSV, JSON, or Markdown (no prompts
+      or secrets included; CSV cells are formula-injection safe).
 
   agy-guard burn [--hours N] [--json]
       Show rolling N-hour (default 5h) burn rate: sessions, turns, swaps, raw uncached
@@ -249,10 +296,16 @@ function cmdStatus(flags) {
   console.log(
     `User config file : ${diag.userConfigExists ? diag.userConfigPath : `${diag.userConfigPath} (using defaults)`}`
   );
-  console.log(`Workspace config : ${diag.workspaceConfigPath || 'none (override via .agy-guard.json)'}`);
+  console.log(
+    `Workspace config : ${
+      diag.workspaceConfigPath
+        ? `${diag.workspaceConfigPath} (${diag.workspaceTrusted ? 'trusted' : 'untrusted: safety bounds enforced'})`
+        : 'none (override via .agy-guard.json)'
+    }`
+  );
   console.log(`Session caches   : ${stateFiles} file(s) in ${stateDir}`);
   console.log(
-    `Thresholds       : ctxWarn=${cfg.contextWarnTokens}, sessionBudget=${cfg.sessionWarnUncachedTokens || 'off'}, swapWarn=${cfg.swapWarnUncachedTokens}, dupReadWindow=${cfg.duplicateReadWindowTurns}t, cmdOverwrite=${cfg.commandOverwrite}, loopWarn=${cfg.loopWarnThreshold}x, hardLoop=${cfg.hardLoopLimit || 'off'}`
+    `Thresholds       : ctxWarn=${cfg.contextWarnTokens}, sessionBudget=${cfg.sessionWarnUncachedTokens || 'off'}, dailyBudget=${cfg.dailyUncachedBudgetTokens || 'off'}, idleWarn=${cfg.idleColdCacheWarnMinutes ? `${cfg.idleColdCacheWarnMinutes}m` : 'off'}, swapWarn=${cfg.swapWarnUncachedTokens}, dupReadWindow=${cfg.duplicateReadWindowTurns}t, searchGuard=${cfg.searchGuard?.enabled ? (cfg.searchGuard.observeOnly ? 'observe' : 'active') : 'off'}, cmdOverwrite=${cfg.commandOverwrite}, loopWarn=${cfg.loopWarnThreshold}x, hardLoop=${cfg.hardLoopLimit || 'off'}`
   );
 }
 
@@ -357,6 +410,7 @@ function cmdHandoff(flags) {
   const res = runHandoff({
     session: flags.session || null,
     outFile: flags.out || null,
+    cwd: process.cwd(),
   });
   if (flags.json) {
     console.log(JSON.stringify(res, null, 2));
@@ -369,6 +423,49 @@ function cmdHandoff(flags) {
     return;
   }
   console.log(res.markdown);
+}
+
+function cmdUsage(flags) {
+  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  emitConfigWarnings(diag.warnings);
+  const result = runUsage({
+    days: flags.days ?? 7,
+    all: Boolean(flags.all || flags.days === 0),
+    verbose: Boolean(flags.verbose),
+    config: diag.config,
+  });
+  if (flags.json) console.log(JSON.stringify(result, null, 2));
+  else console.log(formatUsageReport(result));
+}
+
+function cmdBudget(flags) {
+  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  emitConfigWarnings(diag.warnings);
+  const result = runBudgetStatus({
+    config: diag.config,
+  });
+  if (flags.json) console.log(JSON.stringify(result, null, 2));
+  else console.log(formatBudgetReport(result));
+}
+
+function cmdExport(flags) {
+  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  emitConfigWarnings(diag.warnings);
+  const result = runExport({
+    format: flags.format || 'csv',
+    days: flags.days ?? 30,
+    all: Boolean(flags.all || flags.days === 0),
+    verbose: Boolean(flags.verbose),
+    outFile: flags.out || null,
+    config: diag.config,
+  });
+  if (flags.out) {
+    console.log(
+      `Exported ${result.rowCount} session(s) across ${result.projectCount} project(s) (${result.format}, ${result.anonymized ? 'anonymized' : 'verbose'}) to:\n  ${result.outFile}`
+    );
+    return;
+  }
+  process.stdout.write(result.content);
 }
 
 async function cmdDoctor(flags) {
@@ -550,6 +647,21 @@ async function main() {
     });
     if (flags.json) console.log(JSON.stringify(report, null, 2));
     else console.log(formatAutopsyReport(report));
+    return;
+  }
+
+  if (sub === 'usage') {
+    cmdUsage(flags);
+    return;
+  }
+
+  if (sub === 'budget') {
+    cmdBudget(flags);
+    return;
+  }
+
+  if (sub === 'export') {
+    cmdExport(flags);
     return;
   }
 

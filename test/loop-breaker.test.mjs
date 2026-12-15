@@ -74,12 +74,11 @@ test('PreInvocation emits user_markdown warnings on context threshold and heavy 
   };
 
   const res = handlePreInvocation({}, state, DEFAULT_CONFIG);
-  assert.equal(res.injectSteps.length, 2);
-  for (const step of res.injectSteps) {
-    assert.equal(step.systemMessage.systemMessage, '');
-  }
-  assert.match(res.injectSteps[0].systemMessage.metadata.user_markdown, /152K tokens/);
-  assert.match(res.injectSteps[1].systemMessage.metadata.user_markdown, /frontier return/);
+  assert.equal(res.injectSteps.length, 1, 'same-turn warnings consolidate into a single inline notice');
+  assert.equal(res.injectSteps[0].systemMessage.systemMessage, '');
+  const md = res.injectSteps[0].systemMessage.metadata.user_markdown;
+  assert.match(md, /152K tokens/);
+  assert.match(md, /frontier return/);
 
   // Re-invoking on same turn without crossing next 50K bucket emits nothing
   const res2 = handlePreInvocation({}, state, DEFAULT_CONFIG);
