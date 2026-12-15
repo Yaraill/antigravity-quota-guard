@@ -13,7 +13,5 @@ Use when quota is tight or context has grown past ~100K tokens.
 2. **Targeted edits only:** Never read whole files when a 40-line slice around the target symbol suffices.
 3. **Scoped verification:** Run the narrowest test file or target first (`node --test test/foo.test.mjs`, `pytest path::test_name`, `flutter test test/foo_test.dart`) before full suites.
 4. **No unsolicited subagents or swarms:** Stay single-threaded unless parallel exploration is explicitly requested.
-5. **Clean handoff before compaction:** When finishing a milestone in a >100K context thread, summarize in <= 8 bullets:
-   - Modified files
-   - Verified commands & results
-   - Next concrete step (so the user can run `/compact` or open a fresh thread cleanly).
+5. **Clean handoff before compaction:** When finishing a milestone in a >100K context thread, prefer generating a zero-token local handoff first via `agy-guard handoff` (or `npx antigravity-quota-guard handoff`). Only if the CLI is unavailable, write a `<= 8` bullet summary covering modified files, verified commands & results, and the next concrete step before `/compact` or a fresh thread.
+6. **Guard against post-idle cold cache:** After a long idle gap (`>= 20m`) in a high-context thread, assume KV cache may have cooled and consider running `/compact` or a fresh `agy-guard handoff` before starting a new major task.
