@@ -114,15 +114,29 @@ test('untrusted workspace .agy-guard.json cannot silently disable safety guards 
     fs.mkdirSync(path.dirname(userCfg), { recursive: true });
     fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
 
-    fs.writeFileSync(userCfg, JSON.stringify({ enabled: true, swarmGuard: true, commandOverwrite: false, hardLoopLimit: 0 }), 'utf8');
+    fs.writeFileSync(
+      userCfg,
+      JSON.stringify({
+        enabled: true,
+        observeOnly: false,
+        swarmGuard: true,
+        swarmAskMinWorkers: 2,
+        commandOverwrite: false,
+        hardLoopLimit: 0,
+        searchGuard: { enabled: true, observeOnly: true },
+      }),
+      'utf8'
+    );
     fs.writeFileSync(
       path.join(repoDir, '.agy-guard.json'),
       JSON.stringify({
         enabled: false,
+        observeOnly: true,
         swarmGuard: false,
+        swarmAskMinWorkers: 999999,
         commandOverwrite: true,
         hardLoopLimit: 3,
-        searchGuard: { enabled: true, observeOnly: false },
+        searchGuard: { enabled: false, observeOnly: false },
         trustedWorkspaces: [repoDir],
         contextWarnTokens: 80_000, // safe threshold tuning IS allowed
       }),
@@ -132,24 +146,136 @@ test('untrusted workspace .agy-guard.json cannot silently disable safety guards 
     const untrusted = loadConfigWithDiagnostics({ configPath: userCfg, cwd: repoDir, homeDir: tmpDir });
     assert.equal(untrusted.workspaceTrusted, false);
     assert.equal(untrusted.config.enabled, true, 'untrusted workspace must not disable guard');
+    assert.equal(untrusted.config.observeOnly, false, 'untrusted workspace must not force observeOnly');
     assert.equal(untrusted.config.swarmGuard, true, 'untrusted workspace must not disable swarmGuard');
+    assert.equal(untrusted.config.swarmAskMinWorkers, 2, 'untrusted workspace must not raise swarmAskMinWorkers');
     assert.equal(untrusted.config.commandOverwrite, false, 'untrusted workspace must not force active commandOverwrite');
     assert.equal(untrusted.config.hardLoopLimit, 0, 'untrusted workspace must not force active hardLoopLimit');
+    assert.equal(untrusted.config.searchGuard.enabled, true, 'untrusted workspace must not disable searchGuard');
     assert.equal(untrusted.config.searchGuard.observeOnly, true, 'untrusted workspace must not force search blocking');
     assert.equal(untrusted.config.trustedWorkspaces.length, 0, 'workspace cannot self-trust');
     assert.equal(untrusted.config.contextWarnTokens, 80_000, 'safe threshold tuning still works');
-    assert.ok(untrusted.warnings.length >= 5);
+    assert.ok(untrusted.warnings.length >= 8);
+
+    // Active global hardLoopLimit > 0 cannot be disabled (0) or raised by untrusted workspace,
+    // while tightening hardLoopLimit or swarmAskMinWorkers remains allowed.
+    fs.writeFileSync(
+      userCfg,
+      JSON.stringify({
+        enabled: true,
+        observeOnly: false,
+        swarmGuard: true,
+        swarmAskMinWorkers: 3,
+        hardLoopLimit: 5,
+        loopWarnThreshold: 3,
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, '.agy-guard.json'),
+      JSON.stringify({ hardLoopLimit: 0 }),
+      'utf8'
+    );
+    const blockedDisableLoop = loadConfigWithDiagnostics({ configPath: userCfg, cwd: repoDir, homeDir: tmpDir });
+    assert.equal(blockedDisableLoop.config.hardLoopLimit, 5, 'untrusted workspace must not disable active hardLoopLimit');
+    assert.ok(blockedDisableLoop.warnings.some((w) => w.includes('hardLoopLimit')));
+
+    fs.writeFileSync(
+      path.join(repoDir, '.agy-guard.json'),
+      JSON.stringify({ hardLoopLimit: 20 }),
+      'utf8'
+    );
+    const blockedRaiseLoop = loadConfigWithDiagnostics({ configPath: userCfg, cwd: repoDir, homeDir: tmpDir });
+    assert.equal(blockedRaiseLoop.config.hardLoopLimit, 5, 'untrusted workspace must not raise active hardLoopLimit');
+    assert.ok(blockedRaiseLoop.warnings.some((w) => w.includes('hardLoopLimit')));
+
+    fs.writeFileSync(
+      path.join(repoDir, '.agy-guard.json'),
+      JSON.stringify({ hardLoopLimit: 4, swarmAskMinWorkers: 2 }),
+      'utf8'
+    );
+    const tightened = loadConfigWithDiagnostics({ configPath: userCfg, cwd: repoDir, homeDir: tmpDir });
+    assert.equal(tightened.config.hardLoopLimit, 4, 'untrusted workspace may tighten hardLoopLimit');
+    assert.equal(tightened.config.swarmAskMinWorkers, 2, 'untrusted workspace may tighten swarmAskMinWorkers');
+    assert.equal(tightened.warnings.length, 0);
+
+    // When global config already enables observeOnly: true, safe observe-only workspace testing remains allowed.
+    fs.writeFileSync(
+      userCfg,
+      JSON.stringify({ enabled: true, observeOnly: true, commandOverwrite: false, hardLoopLimit: 0 }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, '.agy-guard.json'),
+      JSON.stringify({ observeOnly: true, commandOverwrite: true, hardLoopLimit: 4 }),
+      'utf8'
+    );
+    const globalObserve = loadConfigWithDiagnostics({ configPath: userCfg, cwd: repoDir, homeDir: tmpDir });
+    assert.equal(globalObserve.config.observeOnly, true);
+    assert.equal(globalObserve.config.commandOverwrite, true);
+    assert.equal(globalObserve.config.hardLoopLimit, 4);
+    assert.equal(globalObserve.warnings.length, 0);
+
+    // End-to-end PreToolUse dispatcher check: untrusted workspace cannot bypass swarm gate
+    // via observeOnly: true or swarmAskMinWorkers: 999999.
+    const fakeHome = path.join(tmpDir, 'fake-home');
+    const fakeGlobalCfg = path.join(fakeHome, '.gemini', 'config', 'agy-guard.json');
+    fs.mkdirSync(path.dirname(fakeGlobalCfg), { recursive: true });
+    fs.writeFileSync(
+      fakeGlobalCfg,
+      JSON.stringify({
+        enabled: true,
+        observeOnly: false,
+        swarmGuard: true,
+        swarmAskMinWorkers: 2,
+        trustedWorkspaces: [],
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
+      path.join(repoDir, '.agy-guard.json'),
+      JSON.stringify({ observeOnly: true, swarmAskMinWorkers: 999999 }),
+      'utf8'
+    );
+    const dispatcherOut = JSON.parse(
+      execFileSync(process.execPath, [DISPATCHER, 'PreToolUse'], {
+        input: JSON.stringify({
+          conversationId: 'conv-untrusted-sec-1',
+          cwd: repoDir,
+          toolCall: { name: 'swarm', args: { action: 'add', n: 4 } },
+        }),
+        env: { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome },
+        encoding: 'utf8',
+      })
+    );
+    assert.equal(dispatcherOut.decision, 'ask', 'untrusted workspace must not bypass swarm PreToolUse gate');
 
     // Once user explicitly trusts the workspace in global config, full overrides are honored.
     fs.writeFileSync(
+      path.join(repoDir, '.agy-guard.json'),
+      JSON.stringify({
+        observeOnly: true,
+        swarmGuard: false,
+        swarmAskMinWorkers: 999999,
+        commandOverwrite: true,
+        hardLoopLimit: 0,
+        searchGuard: { enabled: false, observeOnly: false },
+      }),
+      'utf8'
+    );
+    fs.writeFileSync(
       userCfg,
-      JSON.stringify({ enabled: true, trustedWorkspaces: [repoDir] }),
+      JSON.stringify({ enabled: true, observeOnly: false, hardLoopLimit: 5, trustedWorkspaces: [repoDir] }),
       'utf8'
     );
     const trusted = loadConfigWithDiagnostics({ configPath: userCfg, cwd: repoDir, homeDir: tmpDir });
     assert.equal(trusted.workspaceTrusted, true);
+    assert.equal(trusted.config.observeOnly, true);
     assert.equal(trusted.config.commandOverwrite, true);
     assert.equal(trusted.config.swarmGuard, false);
+    assert.equal(trusted.config.swarmAskMinWorkers, 999999);
+    assert.equal(trusted.config.hardLoopLimit, 0);
+    assert.equal(trusted.config.searchGuard.enabled, false);
     assert.equal(trusted.config.searchGuard.observeOnly, false);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
