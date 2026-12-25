@@ -78,6 +78,10 @@ function main() {
       pruneExpiredStateFiles(getStateDir());
     }
 
+    // Release per-session lock before stats persistence so recordStatsDelta never runs inside the session critical section.
+    releaseSessionLock(lockPath);
+    lockPath = null;
+
     // Fail-open guarantee: never emit a PreToolUse denial if the escape-hatch state failed to persist.
     if (!saved && eventName === 'PreToolUse' && result?.decision === 'deny') {
       result = { decision: 'allow' };
@@ -86,8 +90,12 @@ function main() {
       delete statsDelta.duplicateSearchesBlocked;
     }
 
-    // Best-effort anonymous counter persistence outside the session lock if desired, or right before releasing.
-    recordStatsDelta(statsDelta);
+    // Best-effort anonymous counter persistence outside the session lock (lock-free append-only log).
+    try {
+      recordStatsDelta(statsDelta);
+    } catch {
+      // Strict fail-open: stats write errors must never alter hook decisions.
+    }
 
     process.stdout.write(JSON.stringify(result || failOpenResponse(eventName)));
   } catch {
