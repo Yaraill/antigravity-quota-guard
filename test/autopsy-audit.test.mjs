@@ -317,7 +317,7 @@ test('config bounds validation, workspace .agy-guard.json override, and applyCon
     fs.mkdirSync(path.join(wsRoot, '.git'), { recursive: true });
     fs.mkdirSync(wsSub, { recursive: true });
 
-    // Write invalid bounds + custom weight in global config
+    // Write invalid bounds + custom weight in global config (trusting wsRoot for observeOnly override)
     fs.writeFileSync(
       userCfg,
       JSON.stringify({
@@ -326,6 +326,7 @@ test('config bounds validation, workspace .agy-guard.json override, and applyCon
         loopWarnThreshold: 4,
         hardLoopLimit: 2,
         modelTierWeights: { custom_tier: 3.5, bad: -1 },
+        trustedWorkspaces: [wsRoot],
       }),
       'utf8'
     );
@@ -375,9 +376,12 @@ test('stats module and dispatcher subprocess honor workspace .agy-guard.json obs
     assert.equal(resetStats(statsPath), true);
     assert.deepEqual(loadStats(statsPath).totals, createEmptyStats().totals);
 
-    // Subprocess dispatcher honoring workspace .agy-guard.json + writing isolated stats in tmpHome
+    // Subprocess dispatcher honoring trusted workspace .agy-guard.json + writing isolated stats in tmpHome
     const wsDir = path.join(tmpHome, 'proj');
+    const globalCfgPath = path.join(tmpHome, '.gemini', 'config', 'agy-guard.json');
+    fs.mkdirSync(path.dirname(globalCfgPath), { recursive: true });
     fs.mkdirSync(wsDir, { recursive: true });
+    fs.writeFileSync(globalCfgPath, JSON.stringify({ trustedWorkspaces: [wsDir] }), 'utf8');
     fs.writeFileSync(path.join(wsDir, '.agy-guard.json'), JSON.stringify({ observeOnly: true, commandOverwrite: true }), 'utf8');
 
     const out = execFileSync(process.execPath, [DISPATCHER, 'PreToolUse'], {
