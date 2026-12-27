@@ -26,27 +26,23 @@ Measured across 107 real Antigravity sessions (4,023 modern turns with per-turn 
 
 **Honest engineering boundary:** Antigravity hooks cannot directly override server-side Orchestrator model routing. Instead, `agy-guard` gives you hard telemetry and controls the multipliers you *can* fix:
 
-1. **Read-Only First: `agy-guard autopsy`, `usage`, `budget`, `export` & `burn`**
+1. **Read-Only Telemetry (`autopsy`, `usage`, `budget`, `burn`, `compare`, `export`)**
    - Scans local Antigravity `transcript.jsonl` files (`antigravity`, `antigravity-cli`, `antigravity-ide`), distinguishing **missing token telemetry (`null`) from true `0` tokens** so incomplete rows never skew cache-hit or token averages.
-   - Separates transitions into **thinking-tier shift** (same family, effort change like `neon-medium -> neon-high`), **frontier return** (lower to higher cost family), **delegation** (higher to lower family), and **lateral / unknown swap** (equal-weight or unmapped cross-family moves). Supports exact model name, family, and tier weights in `modelTierWeights`.
-   - Computes **single-model (`<= 1 swap`) vs. multi-swap (`>= 2 swaps`)** session stats and an **empirical idle-gap KV cache TTL** table (`<2m` to `60m+`, compactions excluded — observed from your logs, not an official Google TTL).
-   - Groups usage by canonical Git repository root (deduplicating `git worktree` checkouts with an in-memory directory cache) via `agy-guard usage --project`, tracks opt-in local daily/weekly uncached token budgets with 1h/5h pace ETAs via `agy-guard budget status`, and exports anonymized CSV/JSON/Markdown reports via `agy-guard export`.
-   - Tracks a rolling **5-hour burn-rate** (`agy-guard burn [--hours 5]`) for sessions, turns, raw uncached/hr, and relative weighted tier score/hr.
-   - **Privacy-safe by default:** Anonymizes session IDs (`session-#1`) and workspace names (`project-#1`) for safe screenshot/text sharing (pass `--verbose` for local IDs/names).
-2. **Zero-Token Session Handoff: `agy-guard handoff`**
-   - Extracts a compact (`<= 35` lines) paste-ready Markdown handoff directly from `transcript.jsonl` with **0 LLM tokens spent**: modified files, recent test/build command results, active context size, optional read-only Git branch/HEAD/dirty status, timestamp/stale check (`> 24h`), and secret-redacted (`[REDACTED]`) latest request.
-   - Run `npx antigravity-quota-guard handoff` (or `--session <id> --out handoff.md`) before `/compact` or starting a clean thread.
-3. **Before/After Comparison: `agy-guard compare`**
-   - Compares N-day windows before vs. after plugin install (or `--since YYYY-MM-DD`) in a side-by-side table, including swap breakdown and data-quality notes.
-4. **Cold-Start & Dead-MCP Auditor: `agy-guard audit` & `agy-guard doctor`**
+   - Separates transitions into **thinking-tier shift** (same family, e.g. `neon-medium -> neon-high`), **frontier return** (lower to higher cost family), **delegation** (higher to lower family), and **lateral / unknown swap** (equal-weight or unmapped cross-family moves).
+   - Computes **single-model (`<= 1 swap`) vs. multi-swap (`>= 2 swaps`)** session stats, an **empirical idle-gap KV cache TTL** table (`<2m` to `60m+`, compactions excluded — observed from your logs, not an official Google TTL), and a rolling **5-hour burn-rate**.
+   - Groups usage by canonical Git repository root (deduplicating `git worktree` checkouts) via `usage --project`, tracks opt-in local daily/weekly uncached token budgets with 1h/5h pace ETAs via `budget status`, compares before/after windows via `compare`, and exports anonymized CSV/JSON/Markdown reports via `export`.
+   - **Privacy-safe by default:** Anonymizes session IDs (`session-#1`) and workspace names (`project-#1`) for safe sharing (pass `--verbose` for local IDs/names).
+2. **Zero-Token Session Handoff (`handoff`)**
+   - Extracts a compact (`<= 35` lines) paste-ready Markdown handoff directly from `transcript.jsonl` with **0 LLM tokens spent**: modified files, recent test/build results, active context size, optional read-only Git branch/HEAD/dirty status, stale-age check (`> 24h`), and secret-redacted (`[REDACTED]`) latest request.
+3. **Cold-Start & Dead-MCP Auditor (`audit`, `doctor`)**
    - `audit` detects duplicated legacy (`~/.gemini/GEMINI.md`) vs. current (`~/.gemini/config/GEMINI.md`) global rules (`>= 40%` line overlap), distinguishes active vs. cached MCP schemas, scans 30 days of transcripts to flag **0-call unused active MCP servers**, and ranks top 5 `<skills>` token sources.
    - `doctor` turns audit + config diagnostics into an actionable checklist. Read-only by default; with `--fix --yes`, safely archives duplicate legacy `~/.gemini/GEMINI.md` to `.bak.<timestamp>` and backs up/repairs invalid `agy-guard.json` (never touches MCP configs).
-5. **Anonymous Guard Telemetry: `agy-guard stats` & `observeOnly` Mode**
+4. **Anonymous Guard Telemetry (`stats`, `observeOnly` Mode)**
    - Enable `"observeOnly": true` (or run `agy-guard mode observe`) to log what *would* trigger (duplicate reads, duplicate searches, swarm gates, loop stops, alerts) without blocking or modifying any tool call.
    - Run `agy-guard stats` to inspect anonymous lifecycle counters, estimated avoided read tokens, and transcript telemetry gaps (`--reset` to clear).
-6. **Zero-Dependency Live Hooks (`hooks.json`)**
-   - **`PreInvocation` (`metadata.user_markdown`):** Uses Antigravity's official `systemMessage: ""` + `metadata.user_markdown` contract to surface a consolidated inline notice when context crosses thresholds, when cumulative session uncached tokens cross `sessionWarnUncachedTokens` (default 500K, persists across compactions), when returning after a long idle gap (`idleColdCacheWarnMinutes`, default 20m at `>= 80K` context, once per break), when a heavy model swap fires, or when an unprogressed error loop repeats.
-   - **`PreToolUse` + `PostToolUse` Duplicate Read Guard:** Tracks only **confirmed-successful** reads (including `ByteOffset`, `StartLine..EndLine`, `mtime`, `size`, and `payload.cwd` path resolution), never falsely blocks continuation slices after truncated (`> 46 KB` / `> 800` lines) unbounded reads, automatically resets on `CHECKPOINT`/implicit compaction and after 12 turns, and includes an **automatic retry escape hatch**.
+5. **Zero-Dependency Live Hooks (`hooks.json`)**
+   - **`PreInvocation` (`metadata.user_markdown`):** Uses Antigravity's official `systemMessage: ""` + `metadata.user_markdown` contract to surface a consolidated inline notice for context thresholds, cumulative session uncached tokens (`sessionWarnUncachedTokens`, default 500K, persists across compactions), post-idle cold-cache risk (`idleColdCacheWarnMinutes`, default 20m at `>= 80K` context, once per break), heavy model swaps, and unprogressed error loops.
+   - **`PreToolUse` + `PostToolUse` Duplicate Read Guard:** Tracks only confirmed-successful reads (`ByteOffset`, `StartLine..EndLine`, `mtime`, `size`, `payload.cwd`), never falsely blocks continuation slices after truncated (`> 46 KB` / `> 800` lines) unbounded reads, resets on compaction and after 12 turns, and includes an **automatic retry escape hatch**.
    - **`PreToolUse` + `PostToolUse` Observe-First Duplicate Search Guard (`grep_search` / `find_by_name`):** Enabled in `observeOnly` mode by default—records repeated identical searches within the same epoch when no file edits occurred in between, using SHA-256 query hashes only (opt-in blocking with escape hatch via `searchGuard.observeOnly: false`).
    - **`PreToolUse` Narrow Read-Only Command Allowlist (`overwrite`, opt-in):** Disabled by default (`"commandOverwrite": false`); enable manually or via `saver` mode to add `--stat` / `-n 20 --oneline` only to bare `git diff`, `git log`, and `git show <ref>` calls with zero pipes/redirects.
    - **`PreToolUse` Swarm Gate:** Uses `decision: "ask"` before spawning `>= 2` parallel `/swarm` workers (configurable per profile).
@@ -77,21 +73,9 @@ Or run directly from a local clone:
 ```bash
 git clone https://github.com/Yaraill/antigravity-quota-guard.git
 cd antigravity-quota-guard
-
-# Last 7 days (anonymized for sharing)
 node ./bin/agy-guard.mjs autopsy --days 7
-
-# Full history
-node ./bin/agy-guard.mjs autopsy --all
-
-# Inspect cold-start rule, MCP & top skill-source bloat
 node ./bin/agy-guard.mjs audit
-
-# Read-only actionable diagnostics (or `--fix --yes` to archive duplicate legacy rule with backup)
 node ./bin/agy-guard.mjs doctor
-
-# Compare 7 days before vs. after install (or pass `--since YYYY-MM-DD`)
-node ./bin/agy-guard.mjs compare --days 7
 ```
 
 ### 2. Install as a Native Antigravity Plugin
@@ -116,22 +100,94 @@ Restart Antigravity (or reload plugins) to activate hooks, the ultra-lean `rules
 
 ```bash
 # Switch preset profile globally (~/.gemini/config/agy-guard.json)
-node ./bin/agy-guard.mjs mode observe       # dry-run counters only (never blocks)
-node ./bin/agy-guard.mjs mode balanced      # default safe warnings + duplicate read guard
-node ./bin/agy-guard.mjs mode saver         # tighter thresholds + opt-in commandOverwrite + hardLoop=5
-node ./bin/agy-guard.mjs mode performance   # 200K ctx warning + swarmAsk>=4
+agy-guard mode observe       # dry-run counters only (never blocks)
+agy-guard mode balanced      # default safe warnings + duplicate read guard
+agy-guard mode saver         # tighter thresholds + opt-in commandOverwrite + hardLoop=5
+agy-guard mode performance   # 200K ctx warning + swarmAsk>=4
 
 # Or write a project-specific override in the current repo (.agy-guard.json)
-node ./bin/agy-guard.mjs mode saver --workspace
+agy-guard mode saver --workspace
 
 # Inspect anonymous guard counters & estimated avoided read tokens
-node ./bin/agy-guard.mjs stats
+agy-guard stats
 
 # Or generate default global config for manual tuning
-node ./bin/agy-guard.mjs config --init
+agy-guard config --init
 ```
 
 Global settings live in `~/.gemini/config/agy-guard.json`; project-level `.agy-guard.json` files (discovered upward from `cwd` to repo root) can tune thresholds safely. **Untrusted workspace safety boundary:** a repository `.agy-guard.json` cannot silently disable `enabled` / `swarmGuard` or force active `commandOverwrite` / `hardLoopLimit` / search blocking unless that directory is explicitly listed in global `trustedWorkspaces`. Invalid numeric bounds automatically emit a warning and fall back to safe defaults.
+
+---
+
+## CLI Command Reference
+
+| Command | Purpose | Key Flags |
+| :--- | :--- | :--- |
+| `agy-guard autopsy` | Cache hit, model-swap breakdown, idle-gap TTL & heaviest sessions | `--days N`, `--all`, `--verbose`, `--json` |
+| `agy-guard usage` | Per-project (Git root) & heaviest user-prompt task token usage | `--project`, `--days N`, `--all`, `--verbose`, `--json` |
+| `agy-guard budget status` | 1h/5h pace, spike alert & opt-in local daily/weekly uncached budgets | `--json` |
+| `agy-guard burn` | Rolling N-hour burn-rate (default 5h window) | `--hours N`, `--json` |
+| `agy-guard handoff` | Zero-token `<= 35`-line Markdown session handoff with secret redaction | `--session <id>`, `--out <file>`, `--json` |
+| `agy-guard compare` | Side-by-side N-day before vs. after guard comparison | `--days N`, `--since YYYY-MM-DD`, `--json` |
+| `agy-guard export` | Anonymized CSV / JSON / Markdown usage report export | `--format csv\|json\|md`, `--days N`, `--all`, `--verbose`, `--out <file>` |
+| `agy-guard audit` | Duplicate global `GEMINI.md`, active/unused MCP & top skill bloat check | `--cwd <dir>`, `--days N`, `--json` |
+| `agy-guard doctor` | Actionable config/rule diagnostics (opt-in safe backup & fix) | `--fix --yes`, `--cwd <dir>`, `--days N`, `--json` |
+| `agy-guard stats` | Anonymous hook counters, avoided read tokens & telemetry gaps | `--reset`, `--json` |
+| `agy-guard mode <profile>` | Apply preset (`observe`, `balanced`, `saver`, `performance`) | `--workspace` |
+| `agy-guard config` | Print effective merged config or initialize global config | `--init`, `--cwd <dir>` |
+| `agy-guard install` / `status` / `uninstall` | Manage staged native Antigravity plugin installation | `--cwd <dir>` (`status`) |
+
+---
+
+## Sample Output
+
+```text
+====================================================================
+  agy-guard autopsy  |  Last 7 days  (92 modern sessions, 2,021 turns)
+====================================================================
+
+1. CACHE & MODEL-SWAP AUTOPSY (Raw Uncached Input Tokens)
+   Same-model turns  (1,930):  avg  10.7K uncached  |  92.6% cache hit
+   Model-swap turns  (    7):  avg  51.3K uncached  |  22.3% cache hit  (4.8x penalty)
+   Swap median: 44.3K uncached  |  0.0% median cache hit
+   Swap breakdown by transition type (count | raw uncached | ~est. weighted swap impact):
+     * Thinking-tier shift :   5x  218.6K raw  |  29.4% cache hit  |  ~49.6%
+     * Frontier-return     :   1x   81.1K raw  |  12.5% cache hit  |  ~36.9%
+     * Delegation          :   1x   59.4K raw  |   0.0% cache hit  |  ~13.5%
+
+5. EMPIRICAL IDLE-GAP KV CACHE TTL (Same Model+Tier, Compactions Excluded)
+   Gap       n       Avg Hit%    Med Hit%    Avg Uncached
+   <2m         1705       95.2%       96.7%           6.9K
+   15-30m        13       74.0%       95.0%          32.4K
+   60m+          28        3.9%        0.0%         150.1K
+   -> Observed drop-off: median cache hit falls from 96.7% (<2m) to 0.0% at 60m+ (n=28).
+
+6. LAST 5H ROLLING BURN-RATE (Antigravity 5h Window)
+   - 4 sess / 59 turns (0 swaps):  661.9K raw (~132.4K/hr)  |  ~1.32M est. weighted (~264.8K/hr)
+```
+
+<details>
+<summary>Sample <code>agy-guard budget status</code> output</summary>
+
+```text
+====================================================================
+  agy-guard budget status  |  Local Token Budgets & Pace Estimate
+====================================================================
+Rolling pace   : 1h = 418.4K/hr  |  5h avg = 132.4K/hr  (5h cache hit: 91.0%)
+Spike notice   : Last-1h burn rate is >1.5x above your 5h average.
+
+1. DAILY UNCACHED BUDGET (Last 24h)
+   Used: 4.93M raw uncached  |  Limit: not configured
+   Set "dailyUncachedBudgetTokens" in ~/.gemini/config/agy-guard.json (e.g. 500000) to enable tracking.
+
+2. WEEKLY UNCACHED BUDGET (Last 7d)
+   Used: 23.09M raw uncached  |  Limit: not configured
+   Set "weeklyUncachedBudgetTokens" in ~/.gemini/config/agy-guard.json (e.g. 3000000) to enable tracking.
+
+* Local user-defined token budget estimate from transcript logs — NOT an official Antigravity subscription quota percentage.
+```
+
+</details>
 
 ---
 
@@ -161,9 +217,9 @@ npm test
 node --test
 ```
 
-## Companion UI
+## Related Tools
 
-- **Companion UI:** [`agy-studio`](https://github.com/Yaraill/agy-studio) — pixel office & multi-agent live monitor side pane for Antigravity.
+- **[agy-studio](https://github.com/Yaraill/agy-studio)** — Live pixel-art office & multi-agent monitor sidecar for Google Antigravity (Orchestrator, Swarm, Claude Code, Codex, Copilot, OpenCode, DeepSeek).
 
 ## License
 
