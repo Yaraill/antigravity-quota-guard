@@ -454,7 +454,10 @@ test('CLI reports versions and drift, hides local paths, supports help and expla
   assert.match(invoke(homeDir, 'status').stdout, /Plugin version drift: installed v0\.4\.1 vs CLI v0\.5\.0/);
   const verbose = JSON.parse(invoke(homeDir, 'status', '--json', '--verbose').stdout);
   assert.equal(verbose.installedDir, dst);
-  assert.equal(verbose.workspaceConfigPath, path.join(homeDir, '.agy-guard.json'));
+  assert.equal(
+    fs.realpathSync(verbose.workspaceConfigPath),
+    fs.realpathSync(path.join(homeDir, '.agy-guard.json'))
+  );
   write(path.join(dst, 'plugin.json'), { version: '0.5.0' });
   assert.equal(JSON.parse(invoke(homeDir, 'status', '--json').stdout).versionDrift, false);
 });
