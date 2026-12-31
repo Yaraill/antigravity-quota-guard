@@ -2,6 +2,11 @@
 
 # antigravity-quota-guard (`agy-guard`)
 
+[![npm version](https://img.shields.io/npm/v/antigravity-quota-guard.svg)](https://www.npmjs.com/package/antigravity-quota-guard)
+[![Test & Package](https://github.com/Yaraill/antigravity-quota-guard/actions/workflows/test.yml/badge.svg)](https://github.com/Yaraill/antigravity-quota-guard/actions/workflows/test.yml)
+[![Node >=20](https://img.shields.io/badge/node-%3E%3D20-brightgreen.svg)](https://nodejs.org)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](./LICENSE)
+
 Inspect local Antigravity transcripts for cache misses and token burn, audit cold-start configuration, and activate fail-open hooks to curb duplicate tool work.
 
 ## Quick Start
@@ -115,6 +120,7 @@ Run `agy-guard --version` or `agy-guard -v` to print the CLI version. Add `--hel
    15-30m        13       74.0%       95.0%          32.4K
    60m+          28        3.9%        0.0%         150.1K
    -> Observed drop-off: median cache hit falls from 96.7% (<2m) to 0.0% at 60m+ (n=28).
+   -> Consider setting "idleColdCacheWarnMinutes": 60. Median cache hit fell from 98.1% (<2m) to 0.0% at 60m+ (n=20, high-context >=80k).
 
 6. LAST 5H ROLLING BURN-RATE (Antigravity 5h Window)
    - 4 sess / 59 turns (0 swaps):  661.9K raw (~132.4K/hr)  |  ~1.32M est. weighted (~264.8K/hr)
@@ -240,8 +246,10 @@ Google does not publish official internal quota multipliers per model. According
 
 ```bash
 node --test
-node test/verify-package.mjs
+node scripts/verify-package.mjs
 ```
+
+See [CONTRIBUTING.md](./CONTRIBUTING.md) for development guidelines and [SECURITY.md](./SECURITY.md) for privacy boundaries and vulnerability reporting.
 
 ## Related Tools
 
