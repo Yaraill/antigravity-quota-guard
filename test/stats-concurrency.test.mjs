@@ -90,7 +90,7 @@ test('loadStats folds valid NDJSON log lines into existing snapshot, ignores mal
   }
 });
 
-test('loadStats compacts append log into base snapshot once log exceeds 64 KiB', () => {
+test('recordStatsDelta compacts a large log on write while loadStats stays read-only', () => {
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-stats-compact-'));
   try {
     const statsPath = path.join(tmpDir, 'agy-guard-stats.json');
@@ -116,11 +116,16 @@ test('loadStats compacts append log into base snapshot once log exceeds 64 KiB',
     assert.equal(loaded.firstEventAt, '2026-12-01T00:00:00.000Z');
     assert.equal(loaded.lastEventAt, '2026-12-01T00:00:00.000Z');
 
+    assert.equal(fs.existsSync(statsPath), false);
+    assert.equal(fs.existsSync(logPath), true);
+    assert.equal(recordStatsDelta({ loopWarnings: 1 }, statsPath), true);
     // Compaction should have folded totals into statsPath and removed the oversized log
     assert.equal(fs.existsSync(statsPath), true);
     assert.equal(fs.existsSync(logPath), false);
     const snapshotOnDisk = JSON.parse(fs.readFileSync(statsPath, 'utf8'));
     assert.equal(snapshotOnDisk.totals.hookInvocations, lineCount);
+    assert.equal(snapshotOnDisk.totals.duplicateReadsObserved, lineCount);
+    assert.equal(snapshotOnDisk.totals.loopWarnings, 1);
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }

@@ -32,10 +32,30 @@ export function safeCommandLabel(toolName, args) {
   if (toolName !== 'run_command') return toolName;
   const raw = String(args?.CommandLine ?? args?.command ?? '').trim();
   if (!raw) return 'run_command';
-  // Extract only the leading executable name (strip path and any arguments).
-  const firstToken = raw.split(/\s+/)[0].replace(/^["']|["']$/g, '');
-  const base = path.basename(firstToken).replace(/[^A-Za-z0-9._-]/g, '').slice(0, 32);
-  return base ? `run_command (${base})` : 'run_command';
+  // Consume complete shell words only. Never guess past an unterminated quote.
+  const word = /\s*((?:[^\s"'\\]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+)(?=\s|$)/y;
+  let wrapper = '';
+  let match;
+  while ((match = word.exec(raw))) {
+    const token = match[1].replace(/^["']|["']$/g, '');
+    if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) continue;
+    if (wrapper && token.startsWith('-')) {
+      if (/^(?:-u|--unset|--user|-g|--group|-C|--chdir|-o|--output|-f|--format|-p|--prompt)$/.test(token)
+          && !(wrapper === 'time' && token === '-p')) {
+        if (!word.exec(raw)) break;
+      }
+      continue;
+    }
+    if (token.includes('=')) break;
+    const base = path.win32.basename(token);
+    if (/^(env|cross-env|sudo|nohup|time)$/.test(base)) {
+      wrapper = base;
+      continue;
+    }
+    if (!/^[A-Za-z0-9._-]+$/.test(base)) break;
+    return `run_command (${base.slice(0, 32)})`;
+  }
+  return 'run_command';
 }
 
 /**

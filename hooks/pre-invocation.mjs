@@ -146,9 +146,10 @@ export function handlePreInvocation(
   // 3. Live Model-Swap Cache-Miss Alert (user-only markdown)
   const swap = state.lastSwapEvent;
   if (swap && swap.turn > state.lastSwapWarnedTurn) {
+    const hasCacheHit = Number.isFinite(swap.cacheHitPct);
     const isHeavySwap =
       swap.uncachedInput >= config.swapWarnUncachedTokens ||
-      (swap.cacheHitPct <= config.swapWarnMaxCacheHitPct && swap.uncachedInput >= 30_000);
+      (hasCacheHit && swap.cacheHitPct <= config.swapWarnMaxCacheHitPct && swap.uncachedInput >= 30_000);
 
     if (isHeavySwap) {
       state.lastSwapWarnedTurn = swap.turn;
@@ -164,26 +165,27 @@ export function handlePreInvocation(
           config.modelTierWeights
         );
 
+        const cacheLabel = hasCacheHit ? `${swap.cacheHitPct.toFixed(0)}% cache hit` : 'cache hit unavailable';
         let swapNotice;
         if (kind === 'thinking-tier-shift') {
           swapNotice =
             `> **[agy-guard]** Thinking-tier shift (**${fromShort} -> ${toShort}**) burned **${fmtK(swap.uncachedInput)} uncached** ` +
-            `(${swap.cacheHitPct.toFixed(0)}% cache hit) *(same family, thinking/effort change)*. ` +
+            `(${cacheLabel}) *(same family, thinking/effort change)*. ` +
             `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`;
         } else if (kind === 'frontier-return') {
           swapNotice =
             `> **[agy-guard]** Model swap **${fromShort} -> ${toShort}** burned **${fmtK(swap.uncachedInput)} uncached** ` +
-            `(${swap.cacheHitPct.toFixed(0)}% cache hit) *(frontier return - higher tier impact)*. ` +
+            `(${cacheLabel}) *(frontier return - higher tier impact)*. ` +
             `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`;
         } else if (kind === 'lateral-swap') {
           swapNotice =
             `> **[agy-guard]** Lateral model swap (**${fromShort} -> ${toShort}**) burned **${fmtK(swap.uncachedInput)} uncached** ` +
-            `(${swap.cacheHitPct.toFixed(0)}% cache hit) *(cross-family, equal/unknown relative tier)*. ` +
+            `(${cacheLabel}) *(cross-family, equal/unknown relative tier)*. ` +
             `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`;
         } else {
           swapNotice =
             `> **[agy-guard]** Delegation swap (**${fromShort} -> ${toShort}**) burned **${fmtK(swap.uncachedInput)} uncached** ` +
-            `(${swap.cacheHitPct.toFixed(0)}% cache hit). ` +
+            `(${cacheLabel}). ` +
             `Session swap total: ${state.swapCount} swap(s), ${fmtK(state.totalSwapUncached)} raw uncached.`;
         }
 

@@ -16,12 +16,38 @@ import { handlePostToolUse } from './post-tool-use.mjs';
 import { handlePreInvocation } from './pre-invocation.mjs';
 import { handlePreToolUse } from './pre-tool-use.mjs';
 
+const MAX_STDIN_BYTES = 2 * 1024 * 1024;
+const STDIN_CHUNK_BYTES = 16 * 1024;
+const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
+
 function readStdinSync() {
-  try {
-    return fs.readFileSync(0, 'utf8');
-  } catch {
-    return '';
+  const chunks = [];
+  let size = 0;
+  let retries = 0;
+  while (size <= MAX_STDIN_BYTES) {
+    const toRead = Math.min(STDIN_CHUNK_BYTES, MAX_STDIN_BYTES + 1 - size);
+    const chunk = Buffer.allocUnsafe(toRead);
+    let n;
+    try {
+      n = fs.readSync(0, chunk, 0, toRead, null);
+      retries = 0;
+    } catch (err) {
+      if (err?.code === 'EAGAIN' && retries < 20) {
+        retries += 1;
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5);
+        continue;
+      }
+      throw err;
+    }
+    if (!n) {
+      return chunks.length === 1
+        ? chunks[0].toString('utf8')
+        : Buffer.concat(chunks, size).toString('utf8');
+    }
+    chunks.push(n === toRead ? chunk : chunk.subarray(0, n));
+    size += n;
   }
+  throw new RangeError('Hook input too large');
 }
 
 function failOpenResponse(eventName) {
@@ -56,7 +82,6 @@ function main() {
     }
 
     const state = loadState(statePath, conversationId);
-    const isFreshSession = state.turnCount === 0 && state.byteOffset === 0;
     const statsDelta = { hookInvocations: 1 };
 
     // Incrementally sync with transcript so compaction boundaries and turn counts are always fresh.
@@ -73,26 +98,23 @@ function main() {
       result = {};
     }
 
+    const now = Date.now();
+    const shouldPrune = now - state.lastPrunedAt >= PRUNE_INTERVAL_MS;
+    if (shouldPrune) state.lastPrunedAt = now;
     const saved = saveStateAtomic(statePath, state);
-    if (isFreshSession) {
-      pruneExpiredStateFiles(getStateDir());
-    }
 
     // Release per-session lock before stats persistence so recordStatsDelta never runs inside the session critical section.
     releaseSessionLock(lockPath);
     lockPath = null;
 
-    // Fail-open guarantee: never emit a PreToolUse denial if the escape-hatch state failed to persist.
-    if (!saved && eventName === 'PreToolUse' && result?.decision === 'deny') {
-      result = { decision: 'allow' };
-      delete statsDelta.duplicateReadsBlocked;
-      delete statsDelta.estSavedReadTokens;
-      delete statsDelta.duplicateSearchesBlocked;
-    }
+    if (saved && shouldPrune) pruneExpiredStateFiles(getStateDir());
+
+    // Decisions and their counters are valid only if the session state was persisted.
+    if (!saved) result = failOpenResponse(eventName);
 
     // Best-effort anonymous counter persistence outside the session lock (lock-free append-only log).
     try {
-      recordStatsDelta(statsDelta);
+      recordStatsDelta(saved ? statsDelta : { hookInvocations: 1 });
     } catch {
       // Strict fail-open: stats write errors must never alter hook decisions.
     }

@@ -728,8 +728,15 @@ async function main() {
   printHelp();
 }
 
-const isDirectRun =
-  process.argv[1] && path.resolve(process.argv[1]) === path.resolve(__filename);
+function resolveEntry(file) {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return path.resolve(file);
+  }
+}
+
+const isDirectRun = process.argv[1] && resolveEntry(process.argv[1]) === resolveEntry(__filename);
 if (isDirectRun) {
   main();
 }
