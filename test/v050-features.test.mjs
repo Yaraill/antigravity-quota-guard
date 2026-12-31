@@ -21,6 +21,7 @@ import { createInitialState } from '../lib/state.mjs';
 import { scanTranscriptRawObjects } from '../lib/transcript.mjs';
 
 const cli = fileURLToPath(new URL('../bin/agy-guard.mjs', import.meta.url));
+const PKG_VERSION = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8')).version;
 const cap = 4 * 1024 * 1024;
 const hour = 3_600_000;
 const planner = (fields) => ({ type: 'PLANNER_RESPONSE', model: 'neon', ...fields });
@@ -43,9 +44,12 @@ function transcript(home, name, rows) {
 }
 
 function invoke(home, ...args) {
-  const child = spawnSync(process.execPath, [cli, ...args], {
+  const argv = [cli].concat(args);
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home };
+  const child = spawnSync(process.execPath, argv, {
+    shell: false,
     cwd: home, encoding: 'utf8',
-    env: { ...process.env, HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home },
+    env,
   });
   assert.equal(child.status, 0, child.stderr || child.error?.message);
   return child;
@@ -398,7 +402,7 @@ test('install rejects absent or linked manifests, linked destination and nested 
 test('watched plugin fallback rolls back failed copies and prunes nested stale files', (t) => {
   const options = pluginPaths(t);
   const { srcRoot, dst } = options;
-  write(path.join(srcRoot, 'plugin.json'), { version: '0.5.0' });
+  write(path.join(srcRoot, 'plugin.json'), { version: PKG_VERSION });
   write(path.join(srcRoot, 'hooks.json'), {});
   write(path.join(srcRoot, 'lib', 'new.mjs'), 'new');
   write(path.join(srcRoot, 'lib', 'nested', 'live.mjs'), 'new version');
@@ -430,7 +434,7 @@ test('watched plugin fallback rolls back failed copies and prunes nested stale f
 
 test('CLI reports versions and drift, hides local paths, supports help and explains empty reports', (t) => {
   const { homeDir, dst } = pluginPaths(t);
-  for (const flag of ['--version', '-v']) assert.equal(invoke(homeDir, flag).stdout.trim(), '0.5.0');
+  for (const flag of ['--version', '-v']) assert.equal(invoke(homeDir, flag).stdout.trim(), PKG_VERSION);
   for (const command of ['autopsy', 'usage', 'budget', 'burn', 'handoff', 'compare', 'doctor',
     'explain', 'audit', 'status', 'stats', 'mode', 'config', 'export']) {
     const flag = command === 'mode' ? '-h' : '--help';
@@ -447,17 +451,17 @@ test('CLI reports versions and drift, hides local paths, supports help and expla
   const json = invoke(homeDir, 'status', '--json');
   assert.doesNotMatch(json.stdout + json.stderr, /agy-v050-/);
   const status = JSON.parse(json.stdout);
-  assert.equal(status.cliVersion, '0.5.0');
+  assert.equal(status.cliVersion, PKG_VERSION);
   assert.equal(status.installedVersion, '0.4.1');
   assert.equal(status.versionDrift, true);
   assert.match(status.driftNotice, /agy-guard install/);
-  assert.match(invoke(homeDir, 'status').stdout, /Plugin version drift: installed v0\.4\.1 vs CLI v0\.5\.0/);
+  assert.ok(invoke(homeDir, 'status').stdout.includes(`Plugin version drift: installed v0.4.1 vs CLI v${PKG_VERSION}`));
   const verbose = JSON.parse(invoke(homeDir, 'status', '--json', '--verbose').stdout);
   assert.equal(verbose.installedDir, dst);
   assert.equal(
     fs.realpathSync(verbose.workspaceConfigPath),
     fs.realpathSync(path.join(homeDir, '.agy-guard.json'))
   );
-  write(path.join(dst, 'plugin.json'), { version: '0.5.0' });
+  write(path.join(dst, 'plugin.json'), { version: PKG_VERSION });
   assert.equal(JSON.parse(invoke(homeDir, 'status', '--json').stdout).versionDrift, false);
 });

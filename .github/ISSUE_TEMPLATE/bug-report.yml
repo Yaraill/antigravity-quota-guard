@@ -1,0 +1,45 @@
+name: Bug report
+description: Report a reproducible CLI or plugin problem
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Keep local data private.** Do not paste raw `transcript.jsonl`, prompts, file paths, command history, or `--verbose` output. Replace local details with synthetic examples before posting.
+  - type: input
+    id: os
+    attributes:
+      label: Operating system and version
+    validations:
+      required: true
+  - type: input
+    id: node
+    attributes:
+      label: Node.js version
+      description: Use the output of `node --version`.
+    validations:
+      required: true
+  - type: input
+    id: guard
+    attributes:
+      label: CLI and plugin versions
+      description: Use `agy-guard --version` and the installed version from `agy-guard status`.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command and steps to reproduce
+      description: Use synthetic paths and values for any arguments.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: Expected and actual behavior
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Anonymized output
+      description: Include only the relevant lines and check them for private data.

@@ -211,9 +211,11 @@ test('runDoctor archives duplicate legacy GEMINI.md and repairs invalid global c
 
     // 2. Non-TTY CLI `doctor --fix` without `--yes` refuses with exit code 1 and mutates NOTHING
     let refused = false;
+    const childEnv = { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome };
     try {
       execFileSync(process.execPath, [CLI, 'doctor', '--fix', '--cwd', wsDir], {
-        env: { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome },
+        shell: false,
+        env: childEnv,
         stdio: 'pipe',
       });
     } catch (err) {
@@ -223,12 +225,13 @@ test('runDoctor archives duplicate legacy GEMINI.md and repairs invalid global c
     assert.equal(fs.existsSync(legacyPath), true, 'must not rename legacy file without --yes');
     assert.equal(fs.readFileSync(userCfgPath, 'utf8'), badRaw, 'must not modify config without --yes');
 
-    // 3. CLI `doctor --fix --yes` applies reversible fixes with backups, leaving MCP untouched
+    // 3. Verbose JSON provides the absolute backup paths used for rollback below.
     const fixOut = execFileSync(
       process.execPath,
-      [CLI, 'doctor', '--fix', '--yes', '--cwd', wsDir, '--json'],
+      [CLI, 'doctor', '--fix', '--yes', '--cwd', wsDir, '--json', '--verbose'],
       {
-        env: { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome },
+        shell: false,
+        env: childEnv,
         encoding: 'utf8',
       }
     );

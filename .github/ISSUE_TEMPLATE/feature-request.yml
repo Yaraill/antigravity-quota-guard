@@ -1,0 +1,17 @@
+name: Feature request
+description: Suggest an improvement to the CLI, reports, or hooks
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: Describe the workflow using synthetic examples. Keep transcripts, prompts, paths, and command history private.
+    validations:
+      required: true
+  - type: textarea
+    id: behavior
+    attributes:
+      label: What behavior would help?
+      description: Describe the command, output, or hook behavior you would expect.
+    validations:
+      required: true

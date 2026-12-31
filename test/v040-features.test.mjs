@@ -237,14 +237,16 @@ test('untrusted workspace .agy-guard.json cannot silently disable safety guards 
       JSON.stringify({ observeOnly: true, swarmAskMinWorkers: 999999 }),
       'utf8'
     );
+    const env = { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome };
     const dispatcherOut = JSON.parse(
       execFileSync(process.execPath, [DISPATCHER, 'PreToolUse'], {
+        shell: false,
         input: JSON.stringify({
           conversationId: 'conv-untrusted-sec-1',
           cwd: repoDir,
           toolCall: { name: 'swarm', args: { action: 'add', n: 4 } },
         }),
-        env: { ...process.env, USERPROFILE: fakeHome, HOME: fakeHome },
+        env,
         encoding: 'utf8',
       })
     );
@@ -310,8 +312,9 @@ test('resolveProjectRoot deduplicates git worktrees, caches lookups, and falls b
     assert.equal(path.resolve(p1.rootPath), path.resolve(p2.rootPath));
 
     // Deleted / virtual paths fall back cleanly without polluting shared parent dirs
-    const goneA = resolveProjectRoot(path.join(tmpDir, 'deleted-app-a', 'src', 'components', 'Btn.tsx'), { cache });
-    const goneB = resolveProjectRoot(path.join(tmpDir, 'deleted-app-b', 'src', 'components', 'Nav.tsx'), { cache });
+    const virtualRoot = path.join(path.parse(tmpDir).root, '__agy_guard_missing_fixture__');
+    const goneA = resolveProjectRoot(path.join(virtualRoot, 'deleted-app-a', 'src', 'components', 'Btn.tsx'), { cache });
+    const goneB = resolveProjectRoot(path.join(virtualRoot, 'deleted-app-b', 'src', 'components', 'Nav.tsx'), { cache });
     assert.equal(goneA.name, 'deleted-app-a');
     assert.equal(goneB.name, 'deleted-app-b');
 
@@ -542,7 +545,7 @@ test('handoff includes read-only git branch/HEAD summary and stale indicator whi
   }
 });
 
-test('hook latency benchmark stays well below the 5-second Antigravity hook timeout', () => {
+test('hook latency benchmark stays well below the 4-second Antigravity hook timeout', () => {
   const st = createInitialState('conv-bench');
   st.turnCount = 20;
   st.lastTotalInput = 90_000;
@@ -563,19 +566,21 @@ test('hook latency benchmark stays well below the 5-second Antigravity hook time
   // End-to-end dispatcher subprocess benchmark
   const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-guard-bench-'));
   try {
+    const env = { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome };
     const subStart = performance.now();
     const out = execFileSync(process.execPath, [DISPATCHER, 'PreToolUse'], {
+      shell: false,
       input: JSON.stringify({
         conversationId: 'bench-sub-1',
         cwd: tmpHome,
         toolCall: { name: 'grep_search', args: { Query: 'foo', SearchPath: tmpHome } },
       }),
-      env: { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome },
+      env,
       encoding: 'utf8',
     });
     const subElapsedMs = performance.now() - subStart;
     assert.deepEqual(JSON.parse(out), { decision: 'allow' });
-    assert.ok(subElapsedMs < 2000, `dispatcher subprocess must stay well under 5000ms (got ${subElapsedMs.toFixed(0)}ms)`);
+    assert.ok(subElapsedMs < 2000, `dispatcher subprocess must stay well under 4000ms (got ${subElapsedMs.toFixed(0)}ms)`);
   } finally {
     fs.rmSync(tmpHome, { recursive: true, force: true });
   }

@@ -22,9 +22,9 @@ import {
   getUserConfigPath,
   loadConfigWithDiagnostics,
 } from '../lib/config.mjs';
-import { formatDoctorReport, runDoctor } from '../lib/doctor.mjs';
+import { formatDoctorReport, maskDoctorHomePaths, runDoctor } from '../lib/doctor.mjs';
 import { runExport } from '../lib/export.mjs';
-import { formatHandoffMarkdown, runHandoff } from '../lib/handoff.mjs';
+import { runHandoff } from '../lib/handoff.mjs';
 import { getStateDir } from '../lib/state.mjs';
 import { formatStatsReport, getStatsPath, loadStats, resetStats } from '../lib/stats.mjs';
 
@@ -56,8 +56,8 @@ const ALLOWED_FLAGS = new Map([
   ['handoff', new Set(['--session', '--out', '--json', '--verbose'])],
   ['audit', new Set(['--cwd', '--days', '--json'])],
   ['compare', new Set(['--days', '--since', '--json'])],
-  ['doctor', new Set(['--fix', '--yes', '--cwd', '--days', '--json'])],
-  ['stats', new Set(['--json', '--reset'])],
+  ['doctor', new Set(['--fix', '--yes', '--cwd', '--days', '--json', '--verbose'])],
+  ['stats', new Set(['--json', '--reset', '--verbose'])],
   ['mode', new Set(['--workspace'])],
   ['status', new Set(['--cwd', '--json', '--verbose'])],
   ['explain', new Set(['--cwd', '--json', '--verbose'])],
@@ -229,11 +229,11 @@ Usage:
       Inspect cold-start context bloat: duplicate global GEMINI.md rules, configured vs.
       cached MCP tool schemas, 30-day unused active MCP servers, and top skill sources.
 
-  agy-guard doctor [--fix] [--yes] [--cwd <dir>] [--days N] [--json]
+  agy-guard doctor [--fix] [--yes] [--cwd <dir>] [--days N] [--json] [--verbose]
       Run read-only config/MCP diagnostics with an action list. With --fix, safely archives
       legacy rules already present in the current GEMINI.md and repairs invalid global values.
 
-  agy-guard stats [--json] [--reset]
+  agy-guard stats [--json] [--reset] [--verbose]
       Show anonymous runtime hook counters (blocked/observed duplicate reads, alerts,
       telemetry gaps, and estimated avoided read tokens).
 
@@ -319,7 +319,7 @@ function diagnostics(flags) {
 
 function cmdExplain(flags) {
   const diag = diagnostics(flags);
-  if (flags.json) return console.log(JSON.stringify(diag, null, 2));
+  if (flags.json) return console.log(JSON.stringify({ schemaVersion: 1, command: 'explain', ...diag }, null, 2));
   const { config: c, sources, rejectedOverrides } = diag;
   const state = (enabled, observe = false) =>
     !c.enabled || !enabled ? 'disabled' : c.observeOnly || observe ? 'observe only' : 'active';
@@ -376,6 +376,7 @@ function cmdStatus(flags) {
 
   if (flags.json) {
     console.log(JSON.stringify({
+      schemaVersion: 1, command: 'status',
       ...diag, installed, installedDir, installedVersion, cliVersion: CLI_VERSION,
       versionDrift, driftNotice, antigravityState: agyState, stateFiles,
       ...(flags.verbose && { stateDir }),
@@ -430,8 +431,14 @@ function cmdStats(flags) {
       process.exitCode = 1;
       return;
     }
-    if (flags.json) console.log(JSON.stringify({ reset: true, path: statsPath }, null, 2));
-    else console.log(`Reset anonymous hook counters at ${statsPath}.`);
+    if (flags.json) {
+      console.log(JSON.stringify({
+        schemaVersion: 1,
+        command: 'stats',
+        reset: true,
+        path: flags.verbose ? statsPath : '~/.gemini/config/agy-guard-stats.json',
+      }, null, 2));
+    } else console.log(`Reset anonymous hook counters at ${statsPath}.`);
     return;
   }
 
@@ -439,7 +446,9 @@ function cmdStats(flags) {
   const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   if (flags.json) {
-    console.log(JSON.stringify({ stats, mode: diag.config.mode, observeOnly: diag.config.observeOnly }, null, 2));
+    console.log(JSON.stringify({
+      schemaVersion: 1, command: 'stats', stats, mode: diag.config.mode, observeOnly: diag.config.observeOnly,
+    }, null, 2));
   } else {
     console.log(
       formatStatsReport(stats, {
@@ -513,23 +522,9 @@ function cmdHandoff(flags) {
     session: flags.session || null,
     outFile: flags.out || null,
     cwd: process.cwd(),
+    anonymize: Boolean(flags.json && !flags.verbose),
   });
   if (flags.json) {
-    if (!flags.verbose) {
-      const { data } = res;
-      data.sessionId = 'session-#1';
-      data.git = null;
-      data.latestUserRequest = '[hidden]';
-      data.modifiedFiles = data.modifiedFiles.map(({ action }, i) => ({ path: `file-#${i + 1}`, action }));
-      data.recentCommands = data.recentCommands.map(({ status, isVerify }, i) =>
-        ({ cmd: `command-#${i + 1}`, status, isVerify }));
-      const markdown = formatHandoffMarkdown(data);
-      console.log(JSON.stringify({
-        sessionId: data.sessionId, filePath: null, outFile: null,
-        lineCount: markdown.split('\n').length, data, markdown,
-      }, null, 2));
-      return;
-    }
     console.log(JSON.stringify(res, null, 2));
     return;
   }
@@ -593,9 +588,12 @@ async function cmdDoctor(flags) {
   const cwd = flags.cwd || process.cwd();
   const usageDays = flags.days ?? 30;
   const checkReport = runDoctor({ cwd, usageDays, fix: false });
+  const printJson = (report) => console.log(JSON.stringify(
+    flags.verbose ? report : maskDoctorHomePaths(report), null, 2
+  ));
 
   if (!flags.fix || checkReport.fixableCount === 0) {
-    if (flags.json) console.log(JSON.stringify(checkReport, null, 2));
+    if (flags.json) printJson(checkReport);
     else console.log(formatDoctorReport(checkReport));
     return;
   }
@@ -603,17 +601,11 @@ async function cmdDoctor(flags) {
   if (!flags.yes) {
     if (!process.stdin.isTTY || flags.json) {
       if (flags.json) {
-        console.log(
-          JSON.stringify(
-            {
-              ...checkReport,
-              aborted: true,
-              reason: 'Pass --yes to apply fixes non-interactively.',
-            },
-            null,
-            2
-          )
-        );
+        printJson({
+          ...checkReport,
+          aborted: true,
+          reason: 'Pass --yes to apply fixes non-interactively.',
+        });
       } else {
         console.log(formatDoctorReport(checkReport));
         console.error(
@@ -642,7 +634,7 @@ async function cmdDoctor(flags) {
   }
 
   const appliedReport = runDoctor({ cwd, usageDays, fix: true });
-  if (flags.json) console.log(JSON.stringify(appliedReport, null, 2));
+  if (flags.json) printJson(appliedReport);
   else console.log(formatDoctorReport(appliedReport));
   if (appliedReport.fixErrors.length > 0) {
     process.exitCode = 1;

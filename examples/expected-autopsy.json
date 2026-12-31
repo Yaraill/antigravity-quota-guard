@@ -1,0 +1,299 @@
+{
+  "schemaVersion": 1,
+  "command": "autopsy",
+  "meta": {
+    "days": 30,
+    "verbose": false,
+    "sessionsScanned": 1,
+    "modernSessions": 1,
+    "legacyUnknownSessions": 0,
+    "totalModernTurns": 4,
+    "totalLegacyTurns": 0,
+    "missingTelemetryTurns": 0,
+    "partialTelemetryTurns": 0,
+    "totalTasks": 1,
+    "telemetryGapSessions": 0
+  },
+  "dataQuality": {
+    "measuredTurns": 4,
+    "partialTelemetryTurns": 0,
+    "missingTelemetryTurns": 0,
+    "unreadableFiles": 0,
+    "oversizedLinesSkipped": 0,
+    "telemetryGapSessions": 0,
+    "coveragePct": 100,
+    "telemetryCoveragePct": 100,
+    "legacyUnknownSessions": 0,
+    "legacyUnknownTurns": 0
+  },
+  "cacheAndSwaps": {
+    "contextTurns": 4,
+    "hasCacheHit": true,
+    "cacheHitPct": 31.155015197568385,
+    "sameModelCacheTurns": 2,
+    "swapCacheTurns": 1,
+    "avgContextTokens": 82250,
+    "sameModelTurns": 2,
+    "sameModelAvgUncached": 16250,
+    "sameModelCacheHitPct": 74.8062015503876,
+    "swapTurns": 1,
+    "swapAvgUncached": 96000,
+    "swapMedianUncached": 96000,
+    "swapCacheHitPct": 5.88235294117647,
+    "swapMedianCacheHitPct": 5.88235294117647,
+    "penaltyMultiplier": 5.907692307692308,
+    "totalSwapRawUncached": 96000,
+    "totalRawUncached": 226500,
+    "totalCacheReadModern": 102500,
+    "totalWeightedModern": 326125,
+    "swapRawSharePct": 42.384105960264904,
+    "swapWeightedSharePct": 58.8731314679954,
+    "frontierReturnCount": 1,
+    "frontierReturnWeightedSharePct": 100,
+    "swapBreakdown": {
+      "thinkingTierShift": {
+        "count": 0,
+        "rawUncached": 0,
+        "weightedUncached": 0,
+        "avgUncached": 0,
+        "hasCacheHit": false,
+        "cacheHitPct": 0,
+        "swapRawSharePct": 0,
+        "swapWeightedSharePct": 0
+      },
+      "frontierReturn": {
+        "count": 1,
+        "rawUncached": 96000,
+        "weightedUncached": 192000,
+        "avgUncached": 96000,
+        "hasCacheHit": true,
+        "cacheHitPct": 5.88235294117647,
+        "swapRawSharePct": 100,
+        "swapWeightedSharePct": 100
+      },
+      "delegation": {
+        "count": 0,
+        "rawUncached": 0,
+        "weightedUncached": 0,
+        "avgUncached": 0,
+        "hasCacheHit": false,
+        "cacheHitPct": 0,
+        "swapRawSharePct": 0,
+        "swapWeightedSharePct": 0
+      },
+      "lateralSwap": {
+        "count": 0,
+        "rawUncached": 0,
+        "weightedUncached": 0,
+        "avgUncached": 0,
+        "hasCacheHit": false,
+        "cacheHitPct": 0,
+        "swapRawSharePct": 0,
+        "swapWeightedSharePct": 0
+      }
+    }
+  },
+  "transitions": [
+    {
+      "from": "hydrogen-high",
+      "to": "neon-high",
+      "category": "frontier-return",
+      "count": 1,
+      "rawUncached": 96000,
+      "weightedUncached": 192000,
+      "frontierReturn": true,
+      "estSwapImpactPct": 100
+    }
+  ],
+  "wastePatterns": {
+    "pingPongSwaps": 0,
+    "pingPongPct": 0,
+    "medianSwapGapTurns": 0,
+    "highCtxSwaps": 0,
+    "highCtxSwapPct": 0,
+    "maxSingleSwapUncached": 96000,
+    "serialToolPct": 100,
+    "totalReads": 2,
+    "duplicateReads": 1,
+    "duplicateReadPct": 50,
+    "compactionsDetected": 1
+  },
+  "sessionComparison": {
+    "singleModel": {
+      "sessions": 1,
+      "turns": 4,
+      "avgUncachedPerTurn": 56625,
+      "avgContextTokens": 82250,
+      "hasCacheHit": true,
+      "cacheHitPct": 31.155015197568385
+    },
+    "multiSwap": {
+      "sessions": 0,
+      "turns": 0,
+      "avgUncachedPerTurn": 0,
+      "avgContextTokens": 0,
+      "hasCacheHit": false,
+      "cacheHitPct": 0
+    }
+  },
+  "idleGapTtl": {
+    "buckets": [
+      {
+        "label": "<2m",
+        "n": 1,
+        "lowSample": true,
+        "avgCacheHitPct": 96.5,
+        "medianCacheHitPct": 96.5,
+        "uncachedTurns": 1,
+        "avgUncached": 3500
+      },
+      {
+        "label": "2-5m",
+        "n": 0,
+        "lowSample": false,
+        "avgCacheHitPct": 0,
+        "medianCacheHitPct": 0,
+        "uncachedTurns": 0,
+        "avgUncached": 0
+      },
+      {
+        "label": "5-15m",
+        "n": 0,
+        "lowSample": false,
+        "avgCacheHitPct": 0,
+        "medianCacheHitPct": 0,
+        "uncachedTurns": 0,
+        "avgUncached": 0
+      },
+      {
+        "label": "15-30m",
+        "n": 0,
+        "lowSample": false,
+        "avgCacheHitPct": 0,
+        "medianCacheHitPct": 0,
+        "uncachedTurns": 0,
+        "avgUncached": 0
+      },
+      {
+        "label": "30-60m",
+        "n": 0,
+        "lowSample": false,
+        "avgCacheHitPct": 0,
+        "medianCacheHitPct": 0,
+        "uncachedTurns": 0,
+        "avgUncached": 0
+      },
+      {
+        "label": "60m+",
+        "n": 0,
+        "lowSample": false,
+        "avgCacheHitPct": 0,
+        "medianCacheHitPct": 0,
+        "uncachedTurns": 0,
+        "avgUncached": 0
+      }
+    ],
+    "cliffSummary": null,
+    "suggestedWarnMinutes": null,
+    "suggestionBasis": null,
+    "suggestionReason": null,
+    "disclaimer": "Empirical drop-off observed from your local logs (same model+tier, compactions excluded) — NOT an official Google cache TTL."
+  },
+  "rollingBurn5h": {
+    "hours": 5,
+    "sessions": 1,
+    "turns": 4,
+    "swaps": 1,
+    "rawUncached": 226500,
+    "cacheRead": 102500,
+    "cacheHitPct": 31.155015197568385,
+    "weightedScore": 326125,
+    "rawUncachedPerHour": 45300,
+    "weightedScorePerHour": 65225
+  },
+  "projects": [
+    {
+      "project": "project-#1",
+      "isGit": false,
+      "sessions": 1,
+      "turns": 4,
+      "tasks": 1,
+      "swaps": 1,
+      "rawUncached": 226500,
+      "cacheRead": 102500,
+      "outputTokens": 680,
+      "hasCacheHit": true,
+      "cacheHitPct": 31.155015197568385,
+      "avgContextTokens": 82250,
+      "weightedScore": 326125,
+      "rawSharePct": 100,
+      "topModels": [
+        "hydrogen-high",
+        "neon-high"
+      ]
+    }
+  ],
+  "heaviestTasks": [
+    {
+      "id": "task-#1",
+      "sessionId": "session-#1",
+      "project": "project-#1",
+      "turns": 4,
+      "swaps": 1,
+      "rawUncached": 226500,
+      "cacheRead": 102500,
+      "hasCacheHit": true,
+      "cacheHitPct": 31.155015197568385,
+      "weightedScore": 326125
+    }
+  ],
+  "sessions": [
+    {
+      "contextTurns": 4,
+      "turns": 4,
+      "tasks": 1,
+      "swaps": 1,
+      "rawUncached": 226500,
+      "cacheRead": 102500,
+      "swapUncached": 96000,
+      "weightedUncached": 326125,
+      "avgContextTokens": 82250,
+      "hasCacheHit": true,
+      "cacheHitPct": 31.155015197568385,
+      "outputTokens": 680,
+      "telemetryGap": false,
+      "models": [
+        "hydrogen-high",
+        "neon-high"
+      ],
+      "id": "session-#1",
+      "project": "project-#1",
+      "isGitProject": false
+    }
+  ],
+  "heaviestSessions": [
+    {
+      "contextTurns": 4,
+      "turns": 4,
+      "tasks": 1,
+      "swaps": 1,
+      "rawUncached": 226500,
+      "cacheRead": 102500,
+      "swapUncached": 96000,
+      "weightedUncached": 326125,
+      "avgContextTokens": 82250,
+      "hasCacheHit": true,
+      "cacheHitPct": 31.155015197568385,
+      "outputTokens": 680,
+      "telemetryGap": false,
+      "models": [
+        "hydrogen-high",
+        "neon-high"
+      ],
+      "id": "session-#1",
+      "project": "project-#1",
+      "isGitProject": false
+    }
+  ],
+  "pricingDisclaimer": "Weighted quota impact uses configurable relative tier estimates (not official billing multipliers). Customize modelTierWeights in ~/.gemini/config/agy-guard.json."
+}

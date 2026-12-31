@@ -27,9 +27,11 @@ function tempHome(t) {
 }
 
 function runNode(home, args, input) {
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home };
   const child = spawnSync(process.execPath, args, {
+    shell: false,
     cwd: home, encoding: 'utf8', input,
-    env: { ...process.env, HOME: home, USERPROFILE: home, TEMP: home, TMP: home, TMPDIR: home },
+    env,
   });
   assert.equal(child.status, 0, child.stderr || child.error?.message);
   return child.stdout;

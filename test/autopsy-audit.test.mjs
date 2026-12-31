@@ -384,13 +384,15 @@ test('stats module and dispatcher subprocess honor workspace .agy-guard.json obs
     fs.writeFileSync(globalCfgPath, JSON.stringify({ trustedWorkspaces: [wsDir] }), 'utf8');
     fs.writeFileSync(path.join(wsDir, '.agy-guard.json'), JSON.stringify({ observeOnly: true, commandOverwrite: true }), 'utf8');
 
+    const env = { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome };
     const out = execFileSync(process.execPath, [DISPATCHER, 'PreToolUse'], {
+      shell: false,
       input: JSON.stringify({
         conversationId: 'sub-obs-1',
         cwd: wsDir,
         toolCall: { name: 'run_command', args: { CommandLine: 'git diff' } },
       }),
-      env: { ...process.env, USERPROFILE: tmpHome, HOME: tmpHome },
+      env,
       encoding: 'utf8',
     });
     assert.deepEqual(JSON.parse(out), { decision: 'allow' });

@@ -12,8 +12,10 @@ const DISPATCHER = path.resolve(__dirname, '..', 'hooks', 'dispatcher.mjs');
 
 function runDispatcherAsync(eventName, payload, homeDir) {
   return new Promise((resolve, reject) => {
+    const env = { ...process.env, HOME: homeDir, USERPROFILE: homeDir };
     const child = spawn(process.execPath, [DISPATCHER, eventName], {
-      env: { ...process.env, HOME: homeDir, USERPROFILE: homeDir },
+      shell: false,
+      env,
       stdio: ['pipe', 'pipe', 'pipe'],
     });
     let stdout = '';

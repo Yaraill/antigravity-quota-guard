@@ -1,0 +1,3 @@
+/examples/synthetic-transcript.jsonl text eol=lf
+/examples/expected-autopsy.json text eol=lf
+/examples/expected-handoff.md text eol=lf
