@@ -24,13 +24,24 @@ import {
 } from '../lib/config.mjs';
 import { formatDoctorReport, runDoctor } from '../lib/doctor.mjs';
 import { runExport } from '../lib/export.mjs';
-import { runHandoff } from '../lib/handoff.mjs';
+import { formatHandoffMarkdown, runHandoff } from '../lib/handoff.mjs';
 import { getStateDir } from '../lib/state.mjs';
 import { formatStatsReport, getStatsPath, loadStats, resetStats } from '../lib/stats.mjs';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const PLUGIN_ROOT = path.resolve(__dirname, '..');
+
+function readVersion(manifest) {
+  try {
+    const { version } = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+    return typeof version === 'string' && /^[\w.+-]+$/.test(version) ? version : null;
+  } catch {
+    return null;
+  }
+}
+
+const CLI_VERSION = readVersion(path.join(PLUGIN_ROOT, 'package.json'));
 
 // Strict curated allowlist copied during `agy-guard install` (never copies .env, .git, test/, etc.).
 const INSTALL_FILES = ['plugin.json', 'hooks.json', 'package.json', 'README.md', 'LICENSE'];
@@ -42,14 +53,15 @@ const ALLOWED_FLAGS = new Map([
   ['budget', new Set(['--json'])],
   ['export', new Set(['--format', '--days', '--all', '--verbose', '-v', '--out'])],
   ['burn', new Set(['--hours', '--json'])],
-  ['handoff', new Set(['--session', '--out', '--json'])],
+  ['handoff', new Set(['--session', '--out', '--json', '--verbose'])],
   ['audit', new Set(['--cwd', '--days', '--json'])],
   ['compare', new Set(['--days', '--since', '--json'])],
   ['doctor', new Set(['--fix', '--yes', '--cwd', '--days', '--json'])],
   ['stats', new Set(['--json', '--reset'])],
   ['mode', new Set(['--workspace'])],
-  ['status', new Set(['--cwd'])],
-  ['config', new Set(['--init', '--cwd'])],
+  ['status', new Set(['--cwd', '--json', '--verbose'])],
+  ['explain', new Set(['--cwd', '--json', '--verbose'])],
+  ['config', new Set(['--init', '--cwd', '--verbose'])],
   ['install', new Set([])],
   ['uninstall', new Set([])],
   ['help', new Set([])],
@@ -61,6 +73,7 @@ export function parseFlags(subcommand, args) {
     throw new Error(`Unknown command "${subcommand}". Run \`agy-guard help\` for usage.`);
   }
 
+  if (args.includes('--help') || args.includes('-h')) return { help: true };
   const flags = {};
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
@@ -95,8 +108,10 @@ export function parseFlags(subcommand, args) {
     if (a === '--json') flags.json = true;
     else if (a === '--verbose' || a === '-v') flags.verbose = true;
     else if (a === '--all') flags.all = true;
-    else if (a === '--project') flags.project = true;
-    else if (a === '--init') flags.init = true;
+    else if (a === '--project') {
+      const value = args[i + 1];
+      flags.project = value && !value.startsWith('-') ? args[++i] : true;
+    } else if (a === '--init') flags.init = true;
     else if (a === '--reset') flags.reset = true;
     else if (a === '--workspace') flags.workspace = true;
     else if (a === '--fix') flags.fix = true;
@@ -173,18 +188,21 @@ export function parseFlags(subcommand, args) {
   return flags;
 }
 
-function printHelp() {
-  console.log(`antigravity-quota-guard (agy-guard) — Local-first quota autopsy & hook guard for Google Antigravity
+function printHelp(sub = null) {
+  const help = `antigravity-quota-guard (agy-guard) — Local-first quota autopsy & hook guard for Google Antigravity
 
 Usage:
+  agy-guard --version | -v
+      Print the CLI version. Use --help or -h after any command for its options.
+
   agy-guard autopsy [--days N] [--all] [--verbose] [--json]
       Analyze local Antigravity transcripts for model-swap cache misses (thinking-tier
       shift, frontier return, delegation, lateral/unknown), empirical idle-gap TTL,
       single vs multi-swap sessions, 5h burn-rate, repeated reads, and heaviest sessions.
 
-  agy-guard usage [--project] [--days N] [--all] [--verbose] [--json]
+  agy-guard usage [--project <name>] [--days N] [--all] [--verbose] [--json]
       Show token usage grouped by Git root (deduplicating worktrees) and heaviest
-      user-prompt tasks (anonymized by default; pass --verbose for local project names).
+      user-prompt tasks. Filter by alias or folder name, ignoring case.
 
   agy-guard budget [status] [--json]
       Show rolling 1h/5h burn pace vs. opt-in local daily/weekly uncached token budgets
@@ -198,9 +216,10 @@ Usage:
       Show rolling N-hour (default 5h) burn rate: sessions, turns, swaps, raw uncached
       tokens/hour, and relative weighted tier score/hour.
 
-  agy-guard handoff [--session <id>] [--out <file>] [--json]
+  agy-guard handoff [--session <id>] [--out <file>] [--json] [--verbose]
       Extract a zero-token compact Markdown session handoff (modified files, recent checks,
       secret-redacted last request, and context size) without spending model quota.
+      JSON hides local details by default. Add --verbose to include them.
 
   agy-guard compare [--days N] [--since YYYY-MM-DD] [--json]
       Compare N-day transcript metrics before vs. after plugin install (or --since):
@@ -212,7 +231,7 @@ Usage:
 
   agy-guard doctor [--fix] [--yes] [--cwd <dir>] [--days N] [--json]
       Run read-only config/MCP diagnostics with an action list. With --fix, safely archives
-      duplicate legacy ~/.gemini/GEMINI.md (.bak.<ts>) and repairs invalid global config.
+      legacy rules already present in the current GEMINI.md and repairs invalid global values.
 
   agy-guard stats [--json] [--reset]
       Show anonymous runtime hook counters (blocked/observed duplicate reads, alerts,
@@ -222,11 +241,14 @@ Usage:
       Show active profile or switch global ~/.gemini/config/agy-guard.json
       (or ./.agy-guard.json with --workspace) to a preset profile.
 
-  agy-guard status [--cwd <dir>]
-      Show installation status, Antigravity config enabled state, active profile,
-      workspace override, and tmp caches.
+  agy-guard explain [--cwd <dir>] [--json] [--verbose]
+      Show effective guards, sources, trust and rejected overrides without writing files.
 
-  agy-guard config [--init] [--cwd <dir>]
+  agy-guard status [--cwd <dir>] [--json] [--verbose]
+      Show installation status, Antigravity config enabled state, active profile,
+      workspace override, CLI/plugin version drift and session caches.
+
+  agy-guard config [--init] [--cwd <dir>] [--verbose]
       Print effective configuration, or write defaults to ~/.gemini/config/agy-guard.json.
 
   agy-guard install
@@ -234,7 +256,9 @@ Usage:
 
   agy-guard uninstall
       Remove the installed plugin from ~/.gemini/config/plugins/antigravity-quota-guard/.
-`);
+`;
+  const section = sub && help.split('\n\n').find((s) => s.trimStart().startsWith(`agy-guard ${sub}`));
+  console.log(section ? `Usage: ${section.trim()}` : help);
 }
 
 function copyDirCuratedNoSymlinks(src, dst) {
@@ -271,13 +295,74 @@ function emitConfigWarnings(warnings) {
   }
 }
 
-function cmdStatus(flags) {
-  const cwd = flags.cwd || process.cwd();
-  const diag = loadConfigWithDiagnostics({ cwd });
+function diagnostics(flags) {
+  const diag = loadConfigWithDiagnostics({ cwd: flags.cwd || process.cwd() });
+  if (flags.verbose) return diag;
+  const mask = (paths) => Array.isArray(paths) ? paths.map(() => '[hidden]') : '[hidden]';
+  diag.config.trustedWorkspaces = mask(diag.config.trustedWorkspaces);
+  for (const item of diag.rejectedOverrides) {
+    if (item.key === 'trustedWorkspaces') {
+      item.requested = mask(item.requested);
+      item.kept = mask(item.kept);
+    }
+  }
+  diag.warnings = diag.warnings.map((w) => {
+    if (diag.workspaceConfigPath && w.startsWith(diag.workspaceConfigPath)) {
+      return w.replace(diag.workspaceConfigPath, '.agy-guard.json');
+    }
+    return w.replace(diag.userConfigPath, '~/.gemini/config/agy-guard.json');
+  });
+  diag.userConfigPath = '~/.gemini/config/agy-guard.json';
+  if (diag.workspaceConfigPath) diag.workspaceConfigPath = '.agy-guard.json';
+  return diag;
+}
+
+function cmdExplain(flags) {
+  const diag = diagnostics(flags);
+  if (flags.json) return console.log(JSON.stringify(diag, null, 2));
+  const { config: c, sources, rejectedOverrides } = diag;
+  const state = (enabled, observe = false) =>
+    !c.enabled || !enabled ? 'disabled' : c.observeOnly || observe ? 'observe only' : 'active';
+  function row(title, value, ...keys) {
+    const origin = keys.map((k) => keys.length === 1 ? sources[k] : `${k}=${sources[k]}`).join(', ');
+    const restricted = rejectedOverrides.some(({ key }) => keys.includes(key));
+    console.log(`${title.padEnd(20)} ${value}  [${origin}]${restricted ? ' (restricted by global policy)' : ''}`);
+  }
+  row('Active profile', c.mode, 'mode');
+  row('enabled', c.enabled, 'enabled');
+  row('observeOnly', c.observeOnly, 'observeOnly');
+  console.log(`Workspace config     ${diag.workspaceStatus}`);
+  if (flags.verbose) console.log(diag.userConfigPath, diag.workspaceConfigPath || '');
+  row('Duplicate reads', `${state(true)}, ${c.duplicateReadWindowTurns} turns`, 'duplicateReadWindowTurns');
+  const search = c.searchGuard;
+  row('Search guard', `${state(search.enabled, search.observeOnly)}, ${search.windowTurns} turns`,
+    'searchGuard.enabled', 'searchGuard.observeOnly', 'searchGuard.windowTurns');
+  row('Command overwrite', state(c.commandOverwrite), 'commandOverwrite');
+  row('Loop warning', `${state(true)}, ${c.loopWarnThreshold} errors`, 'loopWarnThreshold');
+  row('Hard loop limit', `${state(c.hardLoopLimit)}, ${c.hardLoopLimit}`, 'hardLoopLimit');
+  row('Swarm guard', `${state(c.swarmGuard)}, >= ${c.swarmAskMinWorkers} workers`, 'swarmGuard', 'swarmAskMinWorkers');
+  row('Idle warning', `${state(c.idleColdCacheWarnMinutes)}, ${c.idleColdCacheWarnMinutes} min`, 'idleColdCacheWarnMinutes');
+  row('Context warn', `${state(true)}, ${c.contextWarnTokens} tokens`, 'contextWarnTokens');
+  row('Session budget', `${state(c.sessionWarnUncachedTokens)}, ${c.sessionWarnUncachedTokens} tokens`, 'sessionWarnUncachedTokens');
+  row('Daily budget', c.dailyUncachedBudgetTokens || 'disabled', 'dailyUncachedBudgetTokens');
+  row('Weekly budget', c.weeklyUncachedBudgetTokens || 'disabled', 'weeklyUncachedBudgetTokens');
+  for (const item of rejectedOverrides) {
+    console.log(`Rejected override: ${item.key} requested ${item.requested}, kept ${item.kept}`);
+  }
   emitConfigWarnings(diag.warnings);
+}
+
+function cmdStatus(flags) {
+  const diag = diagnostics(flags);
   const cfg = diag.config;
-  const installedDir = getInstalledPluginDir();
-  const installed = fs.existsSync(path.join(installedDir, 'plugin.json'));
+  const manifest = path.join(getInstalledPluginDir(), 'plugin.json');
+  const installedDir = flags.verbose ? getInstalledPluginDir() : '~/.gemini/config/plugins/antigravity-quota-guard';
+  const installed = fs.existsSync(manifest);
+  const installedVersion = installed ? readVersion(manifest) : null;
+  const versionDrift = installed && installedVersion !== CLI_VERSION;
+  const driftNotice = versionDrift
+    ? `Plugin version drift: installed v${installedVersion || 'unknown'} vs CLI v${CLI_VERSION}. Run agy-guard install.`
+    : null;
   const agyState = installed ? getAntigravityPluginEnabledState() : 'not installed';
   const stateDir = getStateDir();
   let stateFiles = 0;
@@ -289,6 +374,16 @@ function cmdStatus(flags) {
     // ignore
   }
 
+  if (flags.json) {
+    console.log(JSON.stringify({
+      ...diag, installed, installedDir, installedVersion, cliVersion: CLI_VERSION,
+      versionDrift, driftNotice, antigravityState: agyState, stateFiles,
+      ...(flags.verbose && { stateDir }),
+    }, null, 2));
+    return;
+  }
+  emitConfigWarnings(diag.warnings);
+  if (driftNotice) console.log(driftNotice);
   console.log(`Plugin on disk   : ${installed ? `YES (${installedDir})` : 'NO (run `agy-guard install`)'}`);
   console.log(`Antigravity state: ${agyState}`);
   console.log(`Guard config     : ${cfg.enabled ? 'ENABLED' : 'DISABLED'}`);
@@ -303,7 +398,7 @@ function cmdStatus(flags) {
         : 'none (override via .agy-guard.json)'
     }`
   );
-  console.log(`Session caches   : ${stateFiles} file(s) in ${stateDir}`);
+  console.log(`Session caches   : ${stateFiles} file(s)${flags.verbose ? ` in ${stateDir}` : ''}`);
   console.log(
     `Thresholds       : ctxWarn=${cfg.contextWarnTokens}, sessionBudget=${cfg.sessionWarnUncachedTokens || 'off'}, dailyBudget=${cfg.dailyUncachedBudgetTokens || 'off'}, idleWarn=${cfg.idleColdCacheWarnMinutes ? `${cfg.idleColdCacheWarnMinutes}m` : 'off'}, swapWarn=${cfg.swapWarnUncachedTokens}, dupReadWindow=${cfg.duplicateReadWindowTurns}t, searchGuard=${cfg.searchGuard?.enabled ? (cfg.searchGuard.observeOnly ? 'observe' : 'active') : 'off'}, cmdOverwrite=${cfg.commandOverwrite}, loopWarn=${cfg.loopWarnThreshold}x, hardLoop=${cfg.hardLoopLimit || 'off'}`
   );
@@ -321,7 +416,7 @@ function cmdConfig(flags) {
     console.log(`Wrote default configuration to ${cfgPath}`);
     return;
   }
-  const diag = loadConfigWithDiagnostics({ configPath: cfgPath, cwd: flags.cwd || process.cwd() });
+  const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   console.log(JSON.stringify(diag.config, null, 2));
 }
@@ -341,7 +436,7 @@ function cmdStats(flags) {
   }
 
   const stats = loadStats(statsPath);
-  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   if (flags.json) {
     console.log(JSON.stringify({ stats, mode: diag.config.mode, observeOnly: diag.config.observeOnly }, null, 2));
@@ -358,7 +453,7 @@ function cmdStats(flags) {
 function cmdMode(flags) {
   const cwd = process.cwd();
   if (!flags.profile) {
-    const diag = loadConfigWithDiagnostics({ cwd });
+    const diag = diagnostics(flags);
     emitConfigWarnings(diag.warnings);
     console.log(`Active mode      : ${diag.config.mode} (observeOnly=${diag.config.observeOnly})`);
     if (diag.workspaceConfigPath) {
@@ -376,15 +471,22 @@ function cmdMode(flags) {
   }
 
   const targetPath = flags.workspace ? path.join(cwd, '.agy-guard.json') : getUserConfigPath();
-  const { config } = applyConfigProfile(flags.profile, { targetPath });
-  console.log(`Applied profile "${flags.profile}" to ${targetPath}`);
+  const applied = applyConfigProfile(flags.profile, { targetPath });
+  const diag = diagnostics(flags);
+  const { config } = diag;
+  const targetLabel = flags.workspace ? '.agy-guard.json' : '~/.gemini/config/agy-guard.json';
+  console.log(`Applied profile "${flags.profile}" to ${targetLabel}`);
+  emitConfigWarnings([...applied.warnings.map((w) => w.replace(targetPath, targetLabel)), ...diag.warnings]);
+  if (diag.rejectedOverrides.length) {
+    console.log(`Workspace trust restricted these settings: ${diag.rejectedOverrides.map((r) => r.key).join(', ')}`);
+  }
   console.log(
-    `Effective profile: mode=${config.mode}, observeOnly=${config.observeOnly}, ctxWarn=${config.contextWarnTokens}, sessionBudget=${config.sessionWarnUncachedTokens}, cmdOverwrite=${config.commandOverwrite}, swarmAsk>=${config.swarmAskMinWorkers}, hardLoop=${config.hardLoopLimit || 'off'}`
+    `Effective profile: mode=${config.mode}, enabled=${config.enabled}, observeOnly=${config.observeOnly}, ctxWarn=${config.contextWarnTokens}, sessionBudget=${config.sessionWarnUncachedTokens}, commandOverwrite=${config.commandOverwrite}, swarmGuard=${config.swarmGuard}, swarmAsk>=${config.swarmAskMinWorkers}, hardLoopLimit=${config.hardLoopLimit}`
   );
 }
 
 function cmdCompare(flags) {
-  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   const result = runCompare({
     days: flags.days ?? 7,
@@ -396,7 +498,7 @@ function cmdCompare(flags) {
 }
 
 function cmdBurn(flags) {
-  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   const result = runBurn({
     hours: flags.hours ?? 5,
@@ -413,6 +515,21 @@ function cmdHandoff(flags) {
     cwd: process.cwd(),
   });
   if (flags.json) {
+    if (!flags.verbose) {
+      const { data } = res;
+      data.sessionId = 'session-#1';
+      data.git = null;
+      data.latestUserRequest = '[hidden]';
+      data.modifiedFiles = data.modifiedFiles.map(({ action }, i) => ({ path: `file-#${i + 1}`, action }));
+      data.recentCommands = data.recentCommands.map(({ status, isVerify }, i) =>
+        ({ cmd: `command-#${i + 1}`, status, isVerify }));
+      const markdown = formatHandoffMarkdown(data);
+      console.log(JSON.stringify({
+        sessionId: data.sessionId, filePath: null, outFile: null,
+        lineCount: markdown.split('\n').length, data, markdown,
+      }, null, 2));
+      return;
+    }
     console.log(JSON.stringify(res, null, 2));
     return;
   }
@@ -426,20 +543,24 @@ function cmdHandoff(flags) {
 }
 
 function cmdUsage(flags) {
-  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   const result = runUsage({
+    project: flags.project,
     days: flags.days ?? 7,
     all: Boolean(flags.all || flags.days === 0),
     verbose: Boolean(flags.verbose),
     config: diag.config,
   });
+  if (!flags.verbose && result.projectFilter && !/^project-#\d+$/i.test(result.projectFilter)) {
+    result.projectFilter = result.projects.length === 1 ? result.projects[0].project : '[hidden]';
+  }
   if (flags.json) console.log(JSON.stringify(result, null, 2));
   else console.log(formatUsageReport(result));
 }
 
 function cmdBudget(flags) {
-  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   const result = runBudgetStatus({
     config: diag.config,
@@ -449,7 +570,7 @@ function cmdBudget(flags) {
 }
 
 function cmdExport(flags) {
-  const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+  const diag = diagnostics(flags);
   emitConfigWarnings(diag.warnings);
   const result = runExport({
     format: flags.format || 'csv',
@@ -528,27 +649,78 @@ async function cmdDoctor(flags) {
   }
 }
 
-function syncStageIntoExisting(stageDir, dst) {
-  // Remove files/dirs inside dst that are not present in the curated stageDir,
-  // then copy staged files in place (works on Windows even when Antigravity holds a dir watcher).
-  const expected = new Set(fs.readdirSync(stageDir));
-  for (const entry of fs.readdirSync(dst, { withFileTypes: true })) {
-    if (!expected.has(entry.name)) {
-      fs.rmSync(path.join(dst, entry.name), { recursive: true, force: true });
+function targetStat(file) {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  if (stat?.isSymbolicLink()) throw new Error(`Refusing to follow target symlink: ${file}`);
+  if (stat && !stat.isDirectory() && !stat.isFile()) throw new Error(`Unsupported plugin target: ${file}`);
+  return stat;
+}
+
+function checkTargetTree(dir) {
+  if (!targetStat(dir)?.isDirectory()) return;
+  for (const name of fs.readdirSync(dir)) checkTargetTree(path.join(dir, name));
+}
+
+// Keep watched directories in place. Prune stale descendants and file/dir conflicts.
+function mirrorDirectory(source, target) {
+  if (!targetStat(target)) fs.mkdirSync(target);
+  for (const name of fs.readdirSync(target)) {
+    const dest = path.join(target, name);
+    const existing = targetStat(dest);
+    const incoming = fs.lstatSync(path.join(source, name), { throwIfNoEntry: false });
+    if (!incoming || existing.isDirectory() !== incoming.isDirectory()) {
+      fs.rmSync(dest, { recursive: existing.isDirectory(), force: true });
     }
   }
-  copyDirCuratedNoSymlinks(stageDir, dst);
+  for (const name of fs.readdirSync(source)) {
+    const src = path.join(source, name);
+    const dest = path.join(target, name);
+    if (targetStat(src).isDirectory()) {
+      mirrorDirectory(src, dest);
+    } else {
+      // Unlink just before replacement to avoid writing through existing hard links.
+      if (targetStat(dest)) fs.unlinkSync(dest);
+      fs.copyFileSync(src, dest, fs.constants.COPYFILE_EXCL);
+    }
+  }
+}
+
+function syncStageIntoExisting(stageDir, dst, backupDir) {
+  fs.mkdirSync(backupDir);
+  let keepBackup = false;
+  try {
+    mirrorDirectory(dst, backupDir);
+    try {
+      mirrorDirectory(stageDir, dst);
+    } catch (err) {
+      try {
+        checkTargetTree(dst);
+        mirrorDirectory(backupDir, dst);
+      } catch (rollback) {
+        keepBackup = true;
+        throw new Error(`Plugin sync failed (${err.message}). Restore failed (${rollback.message}). Backup: ${backupDir}`, { cause: err });
+      }
+      throw new Error(`Plugin sync failed. Previous files restored. ${err.message}`, { cause: err });
+    }
+  } finally {
+    if (!keepBackup) fs.rmSync(backupDir, { recursive: true, force: true });
+  }
 }
 
 export function installPlugin({ srcRoot = PLUGIN_ROOT, homeDir = os.homedir() } = {}) {
   const pluginsParent = path.join(homeDir, '.gemini', 'config', 'plugins');
   const dst = getInstalledPluginDir(homeDir);
-  const stageDir = path.join(pluginsParent, `.antigravity-quota-guard.stage-${process.pid}`);
-  const backupDir = path.join(pluginsParent, `.antigravity-quota-guard.bak-${process.pid}`);
-
+  for (const name of ['plugin.json', 'hooks.json']) {
+    const st = fs.lstatSync(path.join(srcRoot, name), { throwIfNoEntry: false });
+    if (!st?.isFile() || st.isSymbolicLink()) {
+      throw new Error(`Missing or invalid required manifest ${name}. Expected a regular non-symlink file.`);
+    }
+  }
+  checkTargetTree(dst);
+  if (targetStat(dst)?.isFile()) throw new Error('Plugin destination must be a directory.');
   fs.mkdirSync(pluginsParent, { recursive: true });
-  fs.rmSync(stageDir, { recursive: true, force: true });
-  fs.mkdirSync(stageDir, { recursive: true });
+  const stageDir = fs.mkdtempSync(path.join(pluginsParent, '.antigravity-quota-guard.stage-'));
+  const backupDir = stageDir + '.backup';
 
   try {
     for (const file of INSTALL_FILES) {
@@ -570,26 +742,21 @@ export function installPlugin({ srcRoot = PLUGIN_ROOT, homeDir = os.homedir() } 
       return dst;
     }
 
-    let movedToBackup = false;
     try {
-      fs.rmSync(backupDir, { recursive: true, force: true });
       fs.renameSync(dst, backupDir);
-      movedToBackup = true;
     } catch (err) {
       const locked = err?.code === 'EPERM' || err?.code === 'EBUSY' || err?.code === 'EACCES';
       if (!locked) throw err;
       // Fallback when host app (e.g. Antigravity on Windows) watches the plugin directory.
-      syncStageIntoExisting(stageDir, dst);
+      syncStageIntoExisting(stageDir, dst, backupDir);
       return dst;
     }
 
     try {
       fs.renameSync(stageDir, dst);
-      if (movedToBackup) {
-        fs.rmSync(backupDir, { recursive: true, force: true });
-      }
+      fs.rmSync(backupDir, { recursive: true, force: true });
     } catch (swapErr) {
-      if (movedToBackup && fs.existsSync(backupDir) && !fs.existsSync(dst)) {
+      if (fs.existsSync(backupDir) && !fs.existsSync(dst)) {
         fs.renameSync(backupDir, dst);
       }
       throw swapErr;
@@ -622,6 +789,7 @@ function cmdUninstall() {
 
 async function main() {
   const [sub = 'help', ...rest] = process.argv.slice(2);
+  if (sub === '--version' || sub === '-v') return console.log(CLI_VERSION);
   if (sub === '--help' || sub === '-h') {
     printHelp();
     return;
@@ -636,8 +804,11 @@ async function main() {
     return;
   }
 
+  if (flags.help) return printHelp(sub);
+  if (sub === 'explain') return cmdExplain(flags);
+
   if (sub === 'autopsy') {
-    const diag = loadConfigWithDiagnostics({ cwd: process.cwd() });
+    const diag = diagnostics(flags);
     emitConfigWarnings(diag.warnings);
     const report = runAutopsy({
       days: flags.days ?? 7,

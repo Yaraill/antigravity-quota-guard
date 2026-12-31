@@ -1,6 +1,6 @@
 ---
 name: quota-autopsy
-description: Runs local zero-token Quota Autopsy and Cold-Start Config Audit on Google Antigravity transcripts and config files using `agy-guard`. Use when the user asks why their Antigravity quota or Orchestrator mode is draining fast, wants a token/cache-hit breakdown, or wants to audit duplicate rules and MCP/skill bloat.
+description: Diagnose Antigravity quota use, cache misses, guard settings and cold-start costs from local logs and config.
 ---
 
 # Quota Autopsy & Cold-Start Audit (`agy-guard`)
@@ -21,7 +21,8 @@ Diagnose why Antigravity sessions burn quota without spending extra model tokens
    ```
 
 3. Run optional read-only deep-dive commands when the user's question calls for them:
-   - Project & heaviest-task breakdown: `agy-guard usage --project`
+   - Check effective guard settings and rejected workspace overrides with `agy-guard explain`.
+   - Filter project totals and tasks with `agy-guard usage --project <name>`.
    - Local 1h/5h/24h/7d pace & token budget status: `agy-guard budget status`
    - Rolling 5-hour burn-rate: `agy-guard burn`
    - Before/after guard comparison: `agy-guard compare --days 7`

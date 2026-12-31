@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { MAX_RECENT_ERRORS } from '../lib/config.mjs';
 import { hashCanonicalPath } from '../lib/paths.mjs';
 import {
   buildSearchHash,
@@ -241,8 +242,8 @@ export function handlePostToolUse(payload, state, config) {
       turn: state.turnCount,
       lastEditTurn: state.lastCodeEditTurn,
     });
-    if (state.recentErrors.length > 16) {
-      state.recentErrors = state.recentErrors.slice(-16);
+    if (state.recentErrors.length > MAX_RECENT_ERRORS) {
+      state.recentErrors = state.recentErrors.slice(-MAX_RECENT_ERRORS);
     }
   } else if (toolName === 'run_command') {
     state.recentErrors = [];

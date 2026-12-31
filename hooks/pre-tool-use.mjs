@@ -72,8 +72,8 @@ export function buildSearchHash(toolName, args, payloadCwd) {
     payloadCwd ??
     '';
   const dirHash = rawDir ? hashCanonicalPath(String(rawDir), payloadCwd) : 'cwd';
-  const query = String(args.Query ?? args.Pattern ?? args.query ?? args.pattern ?? '').trim();
-  if (!query) return '';
+  const query = String(args.Query ?? args.Pattern ?? args.query ?? args.pattern ?? '');
+  if (query.length === 0) return '';
   const includes = Array.isArray(args.Includes)
     ? [...args.Includes].map(String).sort().join(',')
     : String(args.Includes ?? args.Extensions ?? '');
@@ -108,6 +108,21 @@ export function handlePreToolUse(payload, state, config, statsDelta = null) {
   const toolName = String(toolCall.name || '').toLowerCase();
   const args = toolCall.args && typeof toolCall.args === 'object' ? toolCall.args : {};
   const payloadCwd = typeof payload?.cwd === 'string' ? payload.cwd : process.cwd();
+
+  if (READ_TOOLS.has(toolName) || SEARCH_TOOLS.has(toolName)) {
+    for (const key of ['deniedReads', 'deniedSearches']) {
+      if (!state[key] || typeof state[key] !== 'object' || Array.isArray(state[key])) {
+        state[key] = {};
+      }
+      const denied = state[key];
+      for (const [id, entry] of Object.entries(denied)) {
+        if (!entry || entry.epoch !== state.epoch ||
+            state.turnCount - entry.turn > config.duplicateReadEscapeWindowTurns) {
+          delete denied[id];
+        }
+      }
+    }
+  }
 
   // 1. Duplicate Read Blocker
   //    - Checks only reads confirmed successful in PostToolUse
@@ -226,9 +241,6 @@ export function handlePreToolUse(payload, state, config, statsDelta = null) {
         return { decision: 'allow' };
       }
 
-      if (!state.deniedSearches || typeof state.deniedSearches !== 'object') {
-        state.deniedSearches = {};
-      }
       const prevDenial = state.deniedSearches[searchHash];
       const escapeActive =
         prevDenial &&

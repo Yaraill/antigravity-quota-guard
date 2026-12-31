@@ -57,7 +57,7 @@ Measured across 107 real Antigravity sessions (4,023 modern turns with per-turn 
 ```bash
 # Instant read-only run via npx (no clone or install required)
 npx antigravity-quota-guard autopsy --days 7
-npx antigravity-quota-guard usage --project --days 7
+npx antigravity-quota-guard usage --days 7
 npx antigravity-quota-guard budget status
 npx antigravity-quota-guard audit
 npx antigravity-quota-guard burn
@@ -107,6 +107,7 @@ agy-guard mode performance   # 200K ctx warning + swarmAsk>=4
 
 # Or write a project-specific override in the current repo (.agy-guard.json)
 agy-guard mode saver --workspace
+agy-guard explain
 
 # Inspect anonymous guard counters & estimated avoided read tokens
 agy-guard stats
@@ -119,23 +120,37 @@ Global settings live in `~/.gemini/config/agy-guard.json`; project-level `.agy-g
 
 ---
 
-## CLI Command Reference
+## CLI command reference
+
+Run `agy-guard --version` or `agy-guard -v` to print the CLI version. Add `--help` or `-h` after any command for its options. `agy-guard status --json` compares the installed plugin with the CLI and reports version drift. Use `--verbose` to include local paths.
+
+`agy-guard explain` shows which settings came from defaults, global config or the workspace. It lists rejected overrides without writing files. After `mode saver --workspace`, check the effective values. Global policy can keep command rewriting and hard loop stops off. Both loop thresholds accept 2 to 16 errors. Set `hardLoopLimit` to 0 to disable stops.
 
 | Command | Purpose | Key Flags |
 | :--- | :--- | :--- |
 | `agy-guard autopsy` | Cache hit, model-swap breakdown, idle-gap TTL & heaviest sessions | `--days N`, `--all`, `--verbose`, `--json` |
-| `agy-guard usage` | Per-project (Git root) & heaviest user-prompt task token usage | `--project`, `--days N`, `--all`, `--verbose`, `--json` |
+| `agy-guard explain` | Show effective settings and workspace trust | `--cwd <dir>`, `--json`, `--verbose` |
+| `agy-guard usage` | Per-project (Git root) & heaviest user-prompt task token usage | `--project <name>`, `--days N`, `--all`, `--verbose`, `--json` |
 | `agy-guard budget status` | 1h/5h pace, spike alert & opt-in local daily/weekly uncached budgets | `--json` |
 | `agy-guard burn` | Rolling N-hour burn-rate (default 5h window) | `--hours N`, `--json` |
-| `agy-guard handoff` | Zero-token `<= 35`-line Markdown session handoff with secret redaction | `--session <id>`, `--out <file>`, `--json` |
+| `agy-guard handoff` | Zero-token `<= 35`-line Markdown session handoff with secret redaction | `--session <id>`, `--out <file>`, `--json`, `--verbose` |
 | `agy-guard compare` | Side-by-side N-day before vs. after guard comparison | `--days N`, `--since YYYY-MM-DD`, `--json` |
 | `agy-guard export` | Anonymized CSV / JSON / Markdown usage report export | `--format csv\|json\|md`, `--days N`, `--all`, `--verbose`, `--out <file>` |
 | `agy-guard audit` | Duplicate global `GEMINI.md`, active/unused MCP & top skill bloat check | `--cwd <dir>`, `--days N`, `--json` |
 | `agy-guard doctor` | Actionable config/rule diagnostics (opt-in safe backup & fix) | `--fix --yes`, `--cwd <dir>`, `--days N`, `--json` |
 | `agy-guard stats` | Anonymous hook counters, avoided read tokens & telemetry gaps | `--reset`, `--json` |
 | `agy-guard mode <profile>` | Apply preset (`observe`, `balanced`, `saver`, `performance`) | `--workspace` |
-| `agy-guard config` | Print effective merged config or initialize global config | `--init`, `--cwd <dir>` |
-| `agy-guard install` / `status` / `uninstall` | Manage staged native Antigravity plugin installation | `--cwd <dir>` (`status`) |
+| `agy-guard config` | Print effective merged config or initialize global config | `--init`, `--cwd <dir>`, `--verbose` |
+| `agy-guard status` | Check installation and version drift | `--cwd <dir>`, `--json`, `--verbose` |
+| `agy-guard install` / `uninstall` | Install or remove the plugin | |
+
+### Reading the reports
+
+- `agy-guard usage --project <name>` filters projects, totals and tasks by alias or folder name. Matching ignores case and accepts substrings. Try `agy-guard usage --project "project-#2"`. With `--verbose`, separate repositories named `app` can appear as `a/app` and `b/app`. Worktrees share a project.
+- `autopsy`, `usage`, `budget`, `burn`, both sides of `compare` and JSON `export` include `dataQuality`. `measuredTurns` includes `partialTelemetryTurns` with only one input field. `missingTelemetryTurns` counts modern turns with neither. `coveragePct` and `telemetryCoveragePct` count the percentage with both fields. Check `unreadableFiles`, `oversizedLinesSkipped` (over 4 MiB) and `telemetryGapSessions` for gaps across scanned files.
+- Budget ETA assumes the last 1h or 5h pace continues. Older usage expires in 15-minute intervals for the last 24h and hourly intervals for the last 7 days. At a positive pace, "not projected" means the rolling total stays below the limit throughout the window.
+- `handoff` matches results by call ID, skips failed edits and marks ambiguous parallel commands `UNKNOWN`. When a transcript omits edit results, a turn without an error counts as success. Review the Markdown before pasting it into another thread. `handoff --json` hides local details unless you pass `--verbose`.
+- `doctor --fix` archives legacy rules only when the current file contains every distinct trimmed legacy line longer than three characters. It leaves partial matches for manual review and prints rollback instructions for archived files.
 
 ---
 
@@ -173,6 +188,7 @@ Global settings live in `~/.gemini/config/agy-guard.json`; project-level `.agy-g
 ====================================================================
   agy-guard budget status  |  Local Token Budgets & Pace Estimate
 ====================================================================
+ETA assumes a constant pace as older usage leaves each rolling window.
 Rolling pace   : 1h = 418.4K/hr  |  5h avg = 132.4K/hr  (5h cache hit: 91.0%)
 Spike notice   : Last-1h burn rate is >1.5x above your 5h average.
 
@@ -204,7 +220,7 @@ Google does not publish official internal quota multipliers per model. According
 - **Zero dependencies & zero network calls:** Uses only Node.js built-ins (`node:fs`, `node:os`, `node:path`, `node:crypto`).
 - **Private session cache:** Stored in a per-user `0700` directory inside `os.tmpdir()` with `0600` files, auto-expiring after 24h. Stores only **SHA-256 path hashes** and **argument-free executable labels**—never raw file paths, command arguments, or secrets.
 - **Serialized + atomic writes:** Uses a per-session lockfile (`wx` with stale-lock recovery) plus `<file>.<pid>.<rand>.tmp` + `renameSync` (with short Windows `EBUSY` retries).
-- **Bounded incremental parsing:** Tracks file identity + byte offset with a 4 MB cap per delta read so 100 MB+ transcripts stay well within the 5-second hook timeout.
+- **Bounded incremental parsing:** Hooks track file identity and byte offset, read up to 4 MiB per delta and have a 4-second timeout.
 - **Strict fail-open:** Any error, lock contention, or failed state persistence returns `{"decision":"allow"}` (`PreToolUse`) or `{}` and exits `0`.
 
 ---
